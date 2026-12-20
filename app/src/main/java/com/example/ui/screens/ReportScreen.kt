@@ -1,0 +1,964 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.BookmarkAdded
+import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FaceRetouchingNatural
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.RemoveRedEye
+import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.model.AiCueAnalysisReport
+import com.example.model.AiReportUiState
+import com.example.model.FactualEstimateItem
+import com.example.model.InvestigationStatus
+import com.example.model.ModalityBreakdown
+import com.example.ui.components.DetailedInvestigationLogCard
+import com.example.ui.components.EvidenceMediaSection
+import com.example.ui.components.FuturisticBackdrop
+import com.example.ui.components.HoloButtonShape
+import com.example.ui.components.HoloCardShape
+import com.example.ui.components.HoloPanel
+import com.example.ui.components.StressIndexArcGauge
+import com.example.ui.theme.AmberCaution
+import com.example.ui.theme.CrimsonAlert
+import com.example.ui.theme.CyberMagenta
+import com.example.ui.theme.CyanPulse
+import com.example.ui.theme.EmeraldSignal
+import com.example.ui.theme.ObsidianBorder
+import com.example.ui.theme.ObsidianElevated
+import com.example.ui.theme.ObsidianSurface
+import com.example.ui.theme.ObsidianVoid
+import com.example.viewmodel.VeriSenseUiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun ReportScreen(
+    uiState: VeriSenseUiState,
+    onSelectReport: (String) -> Unit,
+    onDeleteReport: (String) -> Unit,
+    onSaveInvestigation: (report: AiCueAnalysisReport, title: String, subjectName: String, notes: String, status: InvestigationStatus) -> Unit,
+    onOpenInvestigations: () -> Unit,
+    onDismissStatusMessage: () -> Unit,
+    onNavigateToScanner: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    FuturisticBackdrop(
+        modifier = modifier
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+        when (val reportState = uiState.aiReportState) {
+            is AiReportUiState.Idle -> {
+                EmptyReportView(
+                    cloudSyncError = uiState.cloudSyncError,
+                    onNavigateToScanner = onNavigateToScanner
+                )
+            }
+
+            is AiReportUiState.Loading -> {
+                AnalyzingProgressView(statusText = "Uploading face, eye crop & voice audio to Gemini AI…")
+            }
+
+            is AiReportUiState.Streaming -> {
+                AnalyzingProgressView(statusText = reportState.progressNote)
+            }
+
+            is AiReportUiState.Error -> {
+                ErrorReportView(
+                    message = reportState.message,
+                    onBackToScanner = onNavigateToScanner
+                )
+            }
+
+            is AiReportUiState.Success -> {
+                ReportDetailContent(
+                    report = reportState.report,
+                    sessionReports = uiState.sessionReports,
+                    selectedReportId = uiState.selectedReportId,
+                    cloudSyncError = uiState.cloudSyncError,
+                    statusMessage = uiState.investigationStatusMessage,
+                    onSelectReport = onSelectReport,
+                    onDeleteReport = onDeleteReport,
+                    onSaveInvestigation = onSaveInvestigation,
+                    onOpenInvestigations = onOpenInvestigations,
+                    onDismissStatusMessage = onDismissStatusMessage,
+                    onNewScan = onNavigateToScanner
+                )
+            }
+        }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReportDetailContent(
+    report: AiCueAnalysisReport,
+    sessionReports: List<AiCueAnalysisReport>,
+    selectedReportId: String?,
+    cloudSyncError: String?,
+    statusMessage: String?,
+    onSelectReport: (String) -> Unit,
+    onDeleteReport: (String) -> Unit,
+    onSaveInvestigation: (report: AiCueAnalysisReport, title: String, subjectName: String, notes: String, status: InvestigationStatus) -> Unit,
+    onOpenInvestigations: () -> Unit,
+    onDismissStatusMessage: () -> Unit,
+    onNewScan: () -> Unit
+) {
+    val scrollState = rememberScrollState()
+    val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    var showSaveDialog by rememberSaveable(report.id) { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .widthIn(max = 640.dp)
+            .verticalScroll(scrollState)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Header + Session History Switcher
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "AI Multimodal Report",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = "${timeFormat.format(Date(report.timestampMs))} • " +
+                        if (report.calibrationUsed) "CALIBRATED BASELINE" else "UNSCALED BASELINE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (report.calibrationUsed) EmeraldSignal else AmberCaution
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                IconButton(
+                    onClick = { onDeleteReport(report.id) },
+                    modifier = Modifier.testTag("delete_report_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DeleteOutline,
+                        contentDescription = stringResource(R.string.delete_report),
+                        tint = CrimsonAlert
+                    )
+                }
+                Button(
+                    onClick = onNewScan,
+                    modifier = Modifier.testTag("new_scan_button"),
+                    shape = HoloButtonShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CyanPulse,
+                        contentColor = ObsidianVoid
+                    )
+                ) {
+                    Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("New Scan", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+
+        // Save to Investigation Case Action Bar
+        OutlinedButton(
+            onClick = { showSaveDialog = true },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("save_investigation_button"),
+            shape = HoloButtonShape,
+            border = BorderStroke(1.2.dp, CyberMagenta.copy(alpha = 0.85f)),
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = CyberMagenta.copy(alpha = 0.12f),
+                contentColor = CyberMagenta
+            )
+        ) {
+            Icon(
+                imageVector = Icons.Filled.BookmarkAdd,
+                contentDescription = null,
+                tint = CyberMagenta,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Save to Investigation Dossier",
+                style = MaterialTheme.typography.labelLarge,
+                color = CyberMagenta
+            )
+        }
+
+        if (statusMessage != null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = HoloCardShape,
+                color = EmeraldSignal.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, EmeraldSignal.copy(alpha = 0.6f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.BookmarkAdded,
+                            contentDescription = null,
+                            tint = EmeraldSignal,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = statusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = EmeraldSignal,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            onDismissStatusMessage()
+                            onOpenInvestigations()
+                        }
+                    ) {
+                        Text("View Cases", style = MaterialTheme.typography.labelSmall, color = CyanPulse)
+                    }
+                }
+            }
+        }
+
+        if (showSaveDialog) {
+            SaveInvestigationDialog(
+                dialogTitle = "Save Investigation Dossier",
+                initialTitle = report.question.take(60),
+                initialSubject = "",
+                initialNotes = "",
+                initialStatus = InvestigationStatus.OPEN,
+                initialQuestion = report.question,
+                showQuestionField = false,
+                previewReport = report,
+                onDismiss = { showSaveDialog = false },
+                onConfirm = { title, subject, notes, status, _ ->
+                    onSaveInvestigation(report, title, subject, notes, status)
+                    showSaveDialog = false
+                }
+            )
+        }
+
+        if (cloudSyncError != null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = AmberCaution.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, AmberCaution.copy(alpha = 0.55f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ErrorOutline,
+                        contentDescription = "Cloud sync notice",
+                        tint = AmberCaution,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = cloudSyncError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AmberCaution
+                    )
+                }
+            }
+        }
+
+        if (sessionReports.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                sessionReports.forEachIndexed { idx, item ->
+                    FilterChip(
+                        selected = item.id == selectedReportId,
+                        onClick = { onSelectReport(item.id) },
+                        label = {
+                            Text(
+                                text = "Scan #${sessionReports.size - idx} (${item.truthLikelihoodPercent}% T / ${item.lieLikelihoodPercent}% L)",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = CyanPulse.copy(alpha = 0.2f),
+                            selectedLabelColor = CyanPulse
+                        )
+                    )
+                }
+            }
+        }
+
+        // Question Context Banner
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = ObsidianElevated,
+            border = BorderStroke(1.dp, ObsidianBorder)
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Text(
+                    text = "EVALUATED QUESTION / STATEMENT",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CyanPulse
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "“${report.question}”",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+
+        // Truth % vs. Lie % Primary Verdict Panel + Composite Arc Gauge
+        HoloPanel(
+            modifier = Modifier.fillMaxWidth(),
+            accent = if (report.lieLikelihoodPercent >= 55) CrimsonAlert else EmeraldSignal,
+            contentPadding = 18.dp
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                TruthVsLieSplitMeter(
+                    truthPercent = report.truthLikelihoodPercent,
+                    liePercent = report.lieLikelihoodPercent
+                )
+
+                HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.6f))
+
+                StressIndexArcGauge(
+                    score = report.stressDeceptionIndex,
+                    verdictBand = report.verdictBand
+                )
+
+                Text(
+                    text = report.executiveSummary,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ObsidianElevated,
+                    border = BorderStroke(1.dp, CyanPulse.copy(alpha = 0.3f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Science,
+                            contentDescription = null,
+                            tint = CyanPulse,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = report.confidenceNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // Archived Evidence Video / Live Scan Audio & Snapshot Replay
+        EvidenceMediaSection(
+            mediaType = report.mediaType,
+            mediaFileName = report.mediaFileName,
+            snapshotFileName = report.snapshotFileName
+        )
+
+        // Detailed AI Q&A Investigation Log (What was asked, Spoken/Lip-Read Response, Chronological Log)
+        DetailedInvestigationLogCard(
+            questionAsked = report.question,
+            subjectResponse = report.subjectResponse,
+            detailedLog = report.detailedLog
+        )
+
+        // Factual Estimates & Quantitative Evidence Breakdown
+        if (report.factualEstimates.isNotEmpty()) {
+            HoloPanel(
+                modifier = Modifier.fillMaxWidth(),
+                accent = CyanPulse,
+                contentPadding = 16.dp
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Analytics,
+                            contentDescription = null,
+                            tint = CyanPulse,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "FACTUAL ESTIMATES & SIGNAL EVIDENCE",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CyanPulse
+                        )
+                    }
+
+                    report.factualEstimates.forEachIndexed { idx, item ->
+                        FactualEstimateRow(item)
+                        if (idx < report.factualEstimates.lastIndex) {
+                            HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.45f))
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4-Modality Deep Breakdown Cards
+        Text(
+            text = "BIOMETRIC CHANNEL BREAKDOWN",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        ModalityCard(
+            title = "Eye Movement & Gaze Dynamics",
+            icon = Icons.Filled.RemoveRedEye,
+            breakdown = report.eyeMovement
+        )
+        ModalityCard(
+            title = "Pupil Dilation (Optical Pupillometry)",
+            icon = Icons.Filled.CenterFocusStrong,
+            breakdown = report.pupilDilation
+        )
+        ModalityCard(
+            title = "Minute Facial Micro-Expressions",
+            icon = Icons.Filled.FaceRetouchingNatural,
+            breakdown = report.microExpressions
+        )
+        ModalityCard(
+            title = "Breathing Cadence & Voice Tone",
+            icon = Icons.Filled.GraphicEq,
+            breakdown = report.breathingAndVoice
+        )
+
+        // Key Cues Flow
+        if (report.keyCues.isNotEmpty()) {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
+                border = BorderStroke(1.dp, ObsidianBorder)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "OBSERVED KEY CUES",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyanPulse
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        report.keyCues.forEach { cue ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = ObsidianElevated,
+                                border = BorderStroke(1.dp, ObsidianBorder)
+                            ) {
+                                Text(
+                                    text = cue,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Scientific Disclaimer Footer
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = ObsidianSurface,
+            border = BorderStroke(1.dp, ObsidianBorder.copy(alpha = 0.65f))
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Info,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = stringResource(R.string.disclaimer_text),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun TruthVsLieSplitMeter(
+    truthPercent: Int,
+    liePercent: Int
+) {
+    val truthFraction by animateFloatAsState(
+        targetValue = (truthPercent / 100f).coerceIn(0.04f, 0.96f),
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = 200f),
+        label = "truth_fraction"
+    )
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom
+        ) {
+            Column {
+                Text(
+                    text = "ESTIMATED TRUTH",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = EmeraldSignal
+                )
+                Text(
+                    text = "$truthPercent%",
+                    style = MaterialTheme.typography.displaySmall,
+                    color = EmeraldSignal
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "ESTIMATED LIE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CrimsonAlert
+                )
+                Text(
+                    text = "$liePercent%",
+                    style = MaterialTheme.typography.displaySmall,
+                    color = CrimsonAlert
+                )
+            }
+        }
+
+        // Split horizontal bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(16.dp)
+                .clip(RoundedCornerShape(50))
+                .background(ObsidianElevated)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .weight(truthFraction)
+                    .background(EmeraldSignal)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .weight((1f - truthFraction).coerceAtLeast(0.04f))
+                    .background(CrimsonAlert)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FactualEstimateRow(item: FactualEstimateItem) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = item.signalCategory,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = CyanPulse.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, CyanPulse.copy(alpha = 0.4f))
+            ) {
+                Text(
+                    text = item.observedMeasurement,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CyanPulse,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Text(
+            text = item.factualEstimate,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun ModalityCard(
+    title: String,
+    icon: ImageVector,
+    breakdown: ModalityBreakdown
+) {
+    val accent = when {
+        breakdown.score >= 70 -> CrimsonAlert
+        breakdown.score >= 45 -> AmberCaution
+        else -> EmeraldSignal
+    }
+    HoloPanel(
+        modifier = Modifier.fillMaxWidth(),
+        accent = accent,
+        contentPadding = 14.dp
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = accent.copy(alpha = 0.15f)
+                ) {
+                    Text(
+                        text = "${breakdown.status.uppercase()} • ${breakdown.score}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { (breakdown.score / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(50)),
+                color = accent,
+                trackColor = ObsidianElevated,
+                strokeCap = StrokeCap.Round
+            )
+
+            Text(
+                text = breakdown.detail,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun AnalyzingProgressView(statusText: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 460.dp),
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
+            border = BorderStroke(1.dp, CyanPulse.copy(alpha = 0.45f))
+        ) {
+            Column(
+                modifier = Modifier.padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                CircularProgressIndicator(
+                    color = CyanPulse,
+                    trackColor = ObsidianElevated,
+                    modifier = Modifier.size(52.dp)
+                )
+                Text(
+                    text = "Analyzing Biometric Evidence",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ErrorReportView(
+    message: String,
+    onBackToScanner: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 480.dp),
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
+            border = BorderStroke(1.dp, CrimsonAlert.copy(alpha = 0.6f))
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ErrorOutline,
+                    contentDescription = "Analysis error",
+                    tint = CrimsonAlert,
+                    modifier = Modifier.size(44.dp)
+                )
+                Text(
+                    text = "AI Analysis Failed",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onBackToScanner,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("error_back_to_scanner_button"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CyanPulse,
+                        contentColor = ObsidianVoid
+                    )
+                ) {
+                    Text("Return to Live Scanner", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyReportView(
+    cloudSyncError: String?,
+    onNavigateToScanner: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        HoloPanel(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 500.dp),
+            accent = CyanPulse,
+            contentPadding = 20.dp
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                if (cloudSyncError != null) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = AmberCaution.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, AmberCaution.copy(alpha = 0.55f))
+                    ) {
+                        Text(
+                            text = cloudSyncError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AmberCaution,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+                Image(
+                    painter = painterResource(id = R.drawable.img_biometric_hero_1797699687567),
+                    contentDescription = "VeriSense biometric analysis preview",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(160.dp)
+                        .clip(HoloCardShape),
+                    contentScale = ContentScale.Crop
+                )
+                Text(
+                    text = stringResource(R.string.empty_report_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = stringResource(R.string.empty_report_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onNavigateToScanner,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("open_scanner_button"),
+                    shape = HoloButtonShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CyanPulse,
+                        contentColor = ObsidianVoid
+                    )
+                ) {
+                    Text(
+                        text = stringResource(R.string.go_to_scanner),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}

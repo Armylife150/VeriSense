@@ -1,0 +1,189 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidKeyCues(cues) {
+      let n = cues.size();
+      return cues is list && n <= 4 &&
+        (n < 1 || (cues[0] is string && cues[0].size() <= 160)) &&
+        (n < 2 || (cues[1] is string && cues[1].size() <= 160)) &&
+        (n < 3 || (cues[2] is string && cues[2].size() <= 160)) &&
+        (n < 4 || (cues[3] is string && cues[3].size() <= 160));
+    }
+
+    function isValidEst(e) {
+      return e is map && e.size() == 3 &&
+        e.keys().hasAll(['signalCategory', 'observedMeasurement', 'factualEstimate']) &&
+        e.factualEstimate is string && e.factualEstimate.size() <= 400;
+    }
+
+    function isValidFactualEstimates(est) {
+      let n = est.size();
+      return est is list && n <= 4 &&
+        (n < 1 || isValidEst(est[0])) &&
+        (n < 2 || isValidEst(est[1])) &&
+        (n < 3 || isValidEst(est[2])) &&
+        (n < 4 || isValidEst(est[3]));
+    }
+
+    function isValidLog(e) {
+      return e is map && e.size() == 5 &&
+        e.keys().hasAll(['timestampLabel', 'questionAsked', 'responseGiven', 'aiObservation', 'cueFlag']) &&
+        e.responseGiven is string && e.responseGiven.size() <= 600;
+    }
+
+    function isValidDetailedLog(entries) {
+      let n = entries.size();
+      return entries is list && n <= 4 &&
+        (n < 1 || isValidLog(entries[0])) &&
+        (n < 2 || isValidLog(entries[1])) &&
+        (n < 3 || isValidLog(entries[2])) &&
+        (n < 4 || isValidLog(entries[3]));
+    }
+
+    function isValidMediaFile(v) {
+      return v is string && (v == '' || v.matches('^[a-zA-Z0-9_\\-]{1,64}\\.(mp4|webm|mov|3gp|mkv|wav)$'));
+    }
+
+    function isValidSnapshotFile(v) {
+      return v is string && (v == '' || v.matches('^[a-zA-Z0-9_\\-]{1,64}\\.(jpg|jpeg|png)$'));
+    }
+
+    function isValidScanReport() {
+      let d = request.resource.data;
+      return d.keys().hasOnly([
+          'userId', 'question', 'subjectResponse', 'detailedLog',
+          'mediaFileName', 'snapshotFileName', 'mediaType',
+          'truthLikelihoodPercent', 'lieLikelihoodPercent',
+          'stressDeceptionIndex', 'verdictBand', 'executiveSummary', 'confidenceNote',
+          'eyeMovementScore', 'eyeMovementStatus', 'eyeMovementDetail',
+          'pupilDilationScore', 'pupilDilationStatus', 'pupilDilationDetail',
+          'microExpressionsScore', 'microExpressionsStatus', 'microExpressionsDetail',
+          'breathingVoiceScore', 'breathingVoiceStatus', 'breathingVoiceDetail',
+          'keyCues', 'factualEstimates', 'calibrationUsed', 'createdAt'
+        ]) &&
+        d.userId == request.auth.uid &&
+        d.question is string && d.question.size() >= 1 && d.question.size() <= 300 &&
+        d.truthLikelihoodPercent is int && d.truthLikelihoodPercent >= 0 &&
+        d.lieLikelihoodPercent is int && d.lieLikelihoodPercent >= 0 &&
+        (d.truthLikelihoodPercent + d.lieLikelihoodPercent == 100) &&
+        d.stressDeceptionIndex is int && d.stressDeceptionIndex >= 0 && d.stressDeceptionIndex <= 100 &&
+        d.verdictBand is string && d.verdictBand.size() <= 100 &&
+        d.executiveSummary is string && d.executiveSummary.size() <= 2000 &&
+        d.confidenceNote is string && d.confidenceNote.size() <= 600 &&
+        d.eyeMovementScore is int && d.eyeMovementScore >= 0 && d.eyeMovementScore <= 100 &&
+        d.pupilDilationScore is int && d.pupilDilationScore >= 0 && d.pupilDilationScore <= 100 &&
+        d.microExpressionsScore is int && d.microExpressionsScore >= 0 && d.microExpressionsScore <= 100 &&
+        d.breathingVoiceScore is int && d.breathingVoiceScore >= 0 && d.breathingVoiceScore <= 100 &&
+        d.eyeMovementStatus is string && d.pupilDilationStatus is string &&
+        d.microExpressionsStatus is string && d.breathingVoiceStatus is string &&
+        d.eyeMovementDetail is string && d.pupilDilationDetail is string &&
+        d.microExpressionsDetail is string && d.breathingVoiceDetail is string &&
+        d.eyeMovementDetail.size() <= 1000 && d.pupilDilationDetail.size() <= 1000 &&
+        d.microExpressionsDetail.size() <= 1000 && d.breathingVoiceDetail.size() <= 1000 &&
+        d.calibrationUsed is bool &&
+        d.createdAt is timestamp && d.createdAt <= request.time &&
+        (!('subjectResponse' in d) || (d.subjectResponse is string && d.subjectResponse.size() <= 1200)) &&
+        (!('mediaFileName' in d) || isValidMediaFile(d.mediaFileName)) &&
+        (!('snapshotFileName' in d) || isValidSnapshotFile(d.snapshotFileName)) &&
+        (!('mediaType' in d) || d.mediaType in ['NONE', 'VIDEO', 'LIVE_SCAN']) &&
+        isValidKeyCues(d.keyCues) &&
+        isValidFactualEstimates(d.factualEstimates) &&
+        (!('detailedLog' in d) || isValidDetailedLog(d.detailedLog));
+    }
+
+    match /users/{userId}/scanReports/{reportId} {
+      allow get: if isSignedIn() && request.auth.uid == userId && isValidId(reportId);
+      allow list: if isSignedIn() &&
+        request.auth.uid == userId &&
+        request.query.limit != null &&
+        request.query.limit <= 100;
+
+      allow create: if isSignedIn() &&
+        request.auth.uid == userId &&
+        isValidId(reportId) &&
+        isValidScanReport();
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(reportId);
+    }
+
+    function isValidInvestigationCreate() {
+      let d = request.resource.data;
+      return d.keys().hasOnly([
+          'userId', 'title', 'subjectName', 'notes', 'status', 'linkedReportId',
+          'question', 'subjectResponse', 'detailedLog',
+          'mediaFileName', 'snapshotFileName', 'mediaType',
+          'truthLikelihoodPercent', 'lieLikelihoodPercent',
+          'stressDeceptionIndex', 'verdictBand', 'executiveSummary',
+          'keyCues', 'createdAt', 'updatedAt'
+        ]) &&
+        d.userId == request.auth.uid &&
+        d.title is string && d.title.size() >= 1 && d.title.size() <= 120 &&
+        d.subjectName is string && d.subjectName.size() <= 80 &&
+        d.notes is string && d.notes.size() <= 2000 &&
+        d.status in ['OPEN', 'REVIEWING', 'CLOSED'] &&
+        d.linkedReportId is string && d.linkedReportId.size() <= 128 &&
+        d.question is string && d.question.size() <= 300 &&
+        d.truthLikelihoodPercent is int && d.truthLikelihoodPercent >= 0 &&
+        d.lieLikelihoodPercent is int && d.lieLikelihoodPercent >= 0 &&
+        (d.truthLikelihoodPercent + d.lieLikelihoodPercent == 100) &&
+        d.stressDeceptionIndex is int && d.stressDeceptionIndex >= 0 && d.stressDeceptionIndex <= 100 &&
+        d.verdictBand is string && d.verdictBand.size() <= 100 &&
+        d.executiveSummary is string && d.executiveSummary.size() <= 2000 &&
+        d.createdAt is timestamp && d.createdAt <= request.time &&
+        d.updatedAt is timestamp && d.updatedAt <= request.time &&
+        (!('subjectResponse' in d) || (d.subjectResponse is string && d.subjectResponse.size() <= 1200)) &&
+        (!('mediaFileName' in d) || isValidMediaFile(d.mediaFileName)) &&
+        (!('snapshotFileName' in d) || isValidSnapshotFile(d.snapshotFileName)) &&
+        (!('mediaType' in d) || d.mediaType in ['NONE', 'VIDEO', 'LIVE_SCAN']) &&
+        isValidKeyCues(d.keyCues) &&
+        (!('detailedLog' in d) || isValidDetailedLog(d.detailedLog));
+    }
+
+    function isValidInvestigationUpdate() {
+      let d = request.resource.data;
+      return resource != null &&
+        d.diff(resource.data).affectedKeys().hasOnly(['title', 'subjectName', 'notes', 'status', 'updatedAt']) &&
+        d.title is string && d.title.size() >= 1 && d.title.size() <= 120 &&
+        d.subjectName is string && d.subjectName.size() <= 80 &&
+        d.notes is string && d.notes.size() <= 2000 &&
+        d.status in ['OPEN', 'REVIEWING', 'CLOSED'] &&
+        d.updatedAt is timestamp && d.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/investigations/{investigationId} {
+      allow get: if isSignedIn() && request.auth.uid == userId && isValidId(investigationId);
+      allow list: if isSignedIn() &&
+        request.auth.uid == userId &&
+        request.query.limit != null &&
+        request.query.limit <= 100;
+
+      allow create: if isSignedIn() &&
+        request.auth.uid == userId &&
+        isValidId(investigationId) &&
+        isValidInvestigationCreate();
+
+      allow update: if isSignedIn() &&
+        request.auth.uid == userId &&
+        isValidId(investigationId) &&
+        isValidInvestigationUpdate();
+
+      allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(investigationId);
+    }
+  }
+}

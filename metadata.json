@@ -1,0 +1,6 @@
+{
+  "name": "VeriSense",
+  "description": "AI-powered facial micro-expression, breathing cadence, and voice tone cue analyzer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

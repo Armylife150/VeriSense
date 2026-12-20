@@ -1,0 +1,274 @@
+{
+  "entities": {
+    "ScanReport": {
+      "title": "ScanReport",
+      "description": "An AI multimodal truth/lie, detailed Q&A interrogation log, and behavioral cue analysis report saved for a signed-in user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase Auth UID of the report owner."
+        },
+        "question": {
+          "type": "string",
+          "description": "Question or video clip label evaluated during the scan."
+        },
+        "subjectResponse": {
+          "type": "string",
+          "description": "AI transcript or factual summary of the response given by the subject."
+        },
+        "detailedLog": {
+          "type": "array",
+          "description": "Chronological list of Q&A log entries pairing what was asked, the response given, and AI behavioral observations (max 4)."
+        },
+        "mediaFileName": {
+          "type": "string",
+          "description": "Optional app-private local video or audio filename for on-device playback."
+        },
+        "snapshotFileName": {
+          "type": "string",
+          "description": "Optional app-private local face snapshot filename for live scans."
+        },
+        "mediaType": {
+          "type": "string",
+          "description": "Evidence media kind: NONE, VIDEO, or LIVE_SCAN."
+        },
+        "truthLikelihoodPercent": {
+          "type": "integer",
+          "description": "Estimated truth likelihood percentage (0-100)."
+        },
+        "lieLikelihoodPercent": {
+          "type": "integer",
+          "description": "Estimated deception likelihood percentage (0-100)."
+        },
+        "stressDeceptionIndex": {
+          "type": "integer",
+          "description": "Composite physiological stress cue index (0-100)."
+        },
+        "verdictBand": {
+          "type": "string",
+          "description": "Summary verdict label."
+        },
+        "executiveSummary": {
+          "type": "string",
+          "description": "Concise multimodal summary."
+        },
+        "confidenceNote": {
+          "type": "string",
+          "description": "Reliability and probabilistic estimate note."
+        },
+        "eyeMovementScore": {
+          "type": "integer",
+          "description": "Eye movement channel score (0-100)."
+        },
+        "eyeMovementStatus": {
+          "type": "string",
+          "description": "Eye movement status label."
+        },
+        "eyeMovementDetail": {
+          "type": "string",
+          "description": "Eye movement analysis observation."
+        },
+        "pupilDilationScore": {
+          "type": "integer",
+          "description": "Pupil dilation channel score (0-100)."
+        },
+        "pupilDilationStatus": {
+          "type": "string",
+          "description": "Pupil dilation status label."
+        },
+        "pupilDilationDetail": {
+          "type": "string",
+          "description": "Pupil dilation analysis observation."
+        },
+        "microExpressionsScore": {
+          "type": "integer",
+          "description": "Facial micro-expressions channel score (0-100)."
+        },
+        "microExpressionsStatus": {
+          "type": "string",
+          "description": "Micro-expressions status label."
+        },
+        "microExpressionsDetail": {
+          "type": "string",
+          "description": "Micro-expressions analysis observation."
+        },
+        "breathingVoiceScore": {
+          "type": "integer",
+          "description": "Breathing and vocal tone channel score (0-100)."
+        },
+        "breathingVoiceStatus": {
+          "type": "string",
+          "description": "Breathing and vocal tone status label."
+        },
+        "breathingVoiceDetail": {
+          "type": "string",
+          "description": "Breathing and vocal tone observation."
+        },
+        "keyCues": {
+          "type": "array",
+          "description": "Bounded list of observed behavioral cue strings (max 4)."
+        },
+        "factualEstimates": {
+          "type": "array",
+          "description": "Bounded list of factual estimate maps (max 4)."
+        },
+        "calibrationUsed": {
+          "type": "boolean",
+          "description": "Whether a neutral baseline calibration preceded the scan."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "question",
+        "truthLikelihoodPercent",
+        "lieLikelihoodPercent",
+        "stressDeceptionIndex",
+        "verdictBand",
+        "executiveSummary",
+        "confidenceNote",
+        "eyeMovementScore",
+        "eyeMovementStatus",
+        "eyeMovementDetail",
+        "pupilDilationScore",
+        "pupilDilationStatus",
+        "pupilDilationDetail",
+        "microExpressionsScore",
+        "microExpressionsStatus",
+        "microExpressionsDetail",
+        "breathingVoiceScore",
+        "breathingVoiceStatus",
+        "breathingVoiceDetail",
+        "keyCues",
+        "factualEstimates",
+        "calibrationUsed",
+        "createdAt"
+      ]
+    },
+    "Investigation": {
+      "title": "Investigation",
+      "description": "A saved investigation case dossier with title, subject name, status, field notes, detailed AI Q&A log, local media reference, and AI scan findings.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase Auth UID of the case owner."
+        },
+        "title": {
+          "type": "string",
+          "description": "Case title (1 to 120 chars)."
+        },
+        "subjectName": {
+          "type": "string",
+          "description": "Optional subject label or alias (0 to 80 chars)."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Investigator field notes (0 to 2000 chars)."
+        },
+        "status": {
+          "type": "string",
+          "description": "Case status: OPEN, REVIEWING, or CLOSED."
+        },
+        "linkedReportId": {
+          "type": "string",
+          "description": "Optional linked scan report ID."
+        },
+        "question": {
+          "type": "string",
+          "description": "Evaluated statement or question snapshot."
+        },
+        "subjectResponse": {
+          "type": "string",
+          "description": "AI transcript or summary of the response given by the subject."
+        },
+        "detailedLog": {
+          "type": "array",
+          "description": "Chronological list of Q&A log entries pairing what was asked, the response given, and AI behavioral observations (max 4)."
+        },
+        "mediaFileName": {
+          "type": "string",
+          "description": "Optional app-private local video or audio filename for on-device playback."
+        },
+        "snapshotFileName": {
+          "type": "string",
+          "description": "Optional app-private local face snapshot filename for live scans."
+        },
+        "mediaType": {
+          "type": "string",
+          "description": "Evidence media kind: NONE, VIDEO, or LIVE_SCAN."
+        },
+        "truthLikelihoodPercent": {
+          "type": "integer",
+          "description": "Estimated truth likelihood percentage (0-100)."
+        },
+        "lieLikelihoodPercent": {
+          "type": "integer",
+          "description": "Estimated lie likelihood percentage (0-100)."
+        },
+        "stressDeceptionIndex": {
+          "type": "integer",
+          "description": "Composite physiological stress cue index (0-100)."
+        },
+        "verdictBand": {
+          "type": "string",
+          "description": "Summary verdict band snapshot."
+        },
+        "executiveSummary": {
+          "type": "string",
+          "description": "Multimodal analysis summary snapshot."
+        },
+        "keyCues": {
+          "type": "array",
+          "description": "Bounded list of key behavioral cues (max 4)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the investigation was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the investigation was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "subjectName",
+        "notes",
+        "status",
+        "linkedReportId",
+        "question",
+        "truthLikelihoodPercent",
+        "lieLikelihoodPercent",
+        "stressDeceptionIndex",
+        "verdictBand",
+        "executiveSummary",
+        "keyCues",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/scanReports/{reportId}": {
+      "schema": {
+        "$ref": "#/entities/ScanReport"
+      },
+      "description": "Per-user private AI scan analysis reports."
+    },
+    "/users/{userId}/investigations/{investigationId}": {
+      "schema": {
+        "$ref": "#/entities/Investigation"
+      },
+      "description": "Per-user private saved investigation dossiers."
+    }
+  }
+}
