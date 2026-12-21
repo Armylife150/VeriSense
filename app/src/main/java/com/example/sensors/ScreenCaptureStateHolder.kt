@@ -1,5 +1,6 @@
 package com.example.sensors
 
+import android.graphics.Bitmap
 import com.example.model.VideoScanPayload
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,7 +12,11 @@ data class ScreenCaptureLiveState(
     val elapsedSec: Int = 0,
     val targetDurationSec: Int = 60,
     val faceDetected: Boolean = false,
+    val faceCountOnScreen: Int = 0,
+    val trackedSubjectLabel: String = "Scanning screen for subject…",
+    val trackedTargetsSummary: String = "Awaiting face, eye & lip lock",
     val framesAnalyzed: Int = 0,
+    val previewFrameSeq: Long = 0L,
     val liveObservations: List<String> = emptyList(),
     val probableOutcomeLabel: String = "Watching Screen…",
     val probableTruthPercent: Int = 50,
@@ -25,11 +30,18 @@ object ScreenCaptureStateHolder {
     private val _liveState = MutableStateFlow(ScreenCaptureLiveState())
     val liveState: StateFlow<ScreenCaptureLiveState> = _liveState.asStateFlow()
 
+    private val _liveTrackingPreview = MutableStateFlow<Bitmap?>(null)
+    val liveTrackingPreview: StateFlow<Bitmap?> = _liveTrackingPreview.asStateFlow()
+
     private val _completedPayload = MutableStateFlow<VideoScanPayload?>(null)
     val completedPayload: StateFlow<VideoScanPayload?> = _completedPayload.asStateFlow()
 
     fun updateState(transform: (ScreenCaptureLiveState) -> ScreenCaptureLiveState) {
         _liveState.update(transform)
+    }
+
+    fun updateTrackingPreview(preview: Bitmap?) {
+        _liveTrackingPreview.value = preview
     }
 
     fun publishCompletedPayload(payload: VideoScanPayload) {
@@ -49,6 +61,7 @@ object ScreenCaptureStateHolder {
     }
 
     fun reset(errorMessage: String? = null) {
+        _liveTrackingPreview.value = null
         _liveState.value = ScreenCaptureLiveState(errorMessage = errorMessage)
     }
 }

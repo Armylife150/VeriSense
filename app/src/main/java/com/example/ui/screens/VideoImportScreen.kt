@@ -73,6 +73,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.model.ScanPhase
 import com.example.sensors.ScreenCaptureLiveState
@@ -595,6 +596,7 @@ internal fun LiveScreenWatchPanel(
             }
 
             if (screenWatchState.isActive) {
+                val livePreviewBitmap by ScreenCaptureStateHolder.liveTrackingPreview.collectAsStateWithLifecycle()
                 val outcomeAccent = when {
                     !screenWatchState.faceDetected -> CyanPulse
                     screenWatchState.probableLiePercent >= 66 -> CrimsonAlert
@@ -602,6 +604,110 @@ internal fun LiveScreenWatchPanel(
                     screenWatchState.probableLiePercent >= 34 -> AmberCaution
                     else -> EmeraldSignal
                 }
+
+                // Live AI Vision Window — shows WHO and WHAT the AI is currently seeing & tracking on screen
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ObsidianVoid,
+                    border = BorderStroke(1.2.dp, outcomeAccent.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("screen_watch_tracking_window")
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(152.dp)
+                                .background(ObsidianVoid)
+                        ) {
+                            if (livePreviewBitmap != null && !livePreviewBitmap!!.isRecycled) {
+                                Image(
+                                    bitmap = livePreviewBitmap!!.asImageBitmap(),
+                                    contentDescription = "Live preview of who and what the AI is tracking on screen",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CastConnected,
+                                        contentDescription = null,
+                                        tint = CyanPulse,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "AI VISION WINDOW ACTIVE",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = CyanPulse
+                                    )
+                                    Text(
+                                        text = "Open YouTube or News — tracked face, eyes & lips appear live here and in the floating HUD.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            // Top-left live lock badge inside the preview window
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = ObsidianVoid.copy(alpha = 0.82f),
+                                border = BorderStroke(1.dp, outcomeAccent.copy(alpha = 0.75f)),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(8.dp)
+                            ) {
+                                Text(
+                                    text = if (screenWatchState.faceDetected) {
+                                        "LOCKED • ${screenWatchState.trackedSubjectLabel}"
+                                    } else {
+                                        "AI VISION • SCANNING SCREEN"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = outcomeAccent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(ObsidianElevated.copy(alpha = 0.85f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "WHO: ${screenWatchState.trackedSubjectLabel}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = CyanPulse,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "TRACKING: ${screenWatchState.trackedTargetsSummary}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = ObsidianVoid.copy(alpha = 0.8f),

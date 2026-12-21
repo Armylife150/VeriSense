@@ -19,10 +19,20 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import android.graphics.Color as AndroidColor
+import android.graphics.Rect
+import com.example.ai.LocalAiCoPilot
+import com.example.ai.LocalAiConfig
+import com.example.ai.LocalAiConnectionResult
+import com.example.ai.LocalAiMode
+import com.example.ai.LocalAiSecondOpinion
 import com.example.ai.VeriSenseAiRepository
 import com.example.audio.MechaSoundEffect
+import com.example.audio.MechaSoundEngine
 import com.example.audio.MechaSoundSynthesizer
 import com.example.audio.SoundPlayer
+import com.example.audio.prepareMonoPcmWithTail
+import com.example.audio.prepareStereoPcmWithTail
 import com.example.model.AiCueAnalysisReport
 import com.example.model.AiFeedbackRule
 import com.example.model.AiReportUiState
@@ -51,6 +61,7 @@ import com.example.sensors.ScreenCaptureService
 import com.example.sensors.ScreenCaptureStateHolder
 import com.example.sensors.VideoFileAnalyzer
 import com.example.sensors.VoiceBreathAnalyzer
+import com.example.sensors.renderAnnotatedTrackingPreview
 import com.example.ui.components.AiCoachFeedbackCard
 import com.example.ui.components.DetailedInvestigationLogCard
 import com.example.ui.components.LiveFaceDiagnosisOverlay
@@ -62,6 +73,12 @@ import com.example.ui.components.formatDurationHuman
 import com.example.ui.screens.InvestigationsScreen
 import com.example.ui.screens.LiveScreenWatchPanel
 import com.example.ui.screens.ReportScreen
+import com.example.ui.theme.ActiveVeriSenseTheme
+import com.example.ui.theme.AppThemeStyle
+import com.example.ui.theme.CyanPulse
+import com.example.ui.theme.ObsidianVoid
+import com.example.ui.theme.buildVeriSenseColorScheme
+import com.example.ui.theme.buildVeriSenseShapes
 import com.example.viewmodel.MAX_SCAN_DURATION_SEC
 import com.example.viewmodel.MIN_SCAN_DURATION_SEC
 import com.example.viewmodel.VeriSenseUiState
@@ -1445,36 +1462,42 @@ class VeriSenseAccuracyAndSecurityTest {
         ScreenCaptureStateHolder.consumeCompletedPayload()
         assertNull("Completed payload must never be delivered twice", ScreenCaptureStateHolder.consumeCompletedPayload())
 
-        // Verify LiveScreenWatchPanel active UI state renders live verdict & controls
+        // Verify LiveScreenWatchPanel active UI state renders live AI vision window, verdict & controls
         var stopClicked = false
         composeRule.setContent {
-            LiveScreenWatchPanel(
-                screenWatchState = ScreenCaptureLiveState(
-                    isActive = true,
-                    elapsedSec = 18,
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                LiveScreenWatchPanel(
+                    screenWatchState = ScreenCaptureLiveState(
+                        isActive = true,
+                        elapsedSec = 18,
+                        targetDurationSec = 60,
+                        faceDetected = true,
+                        faceCountOnScreen = 1,
+                        trackedSubjectLabel = "Speaker #1 Locked (1 face on screen)",
+                        trackedTargetsSummary = "Pupils +11% • Gaze Center • Lips OPEN • Brow AU4",
+                        framesAnalyzed = 24,
+                        liveObservations = listOf("Brow Furrow (AU4)", "Pupil Dilation +11%"),
+                        probableOutcomeLabel = "Elevated Stress",
+                        probableTruthPercent = 41,
+                        probableLiePercent = 59,
+                        audioSourceLabel = "App Audio",
+                        floatingHudVisible = true
+                    ),
                     targetDurationSec = 60,
-                    faceDetected = true,
-                    framesAnalyzed = 24,
-                    liveObservations = listOf("Brow Furrow (AU4)", "Pupil Dilation +11%"),
-                    probableOutcomeLabel = "Elevated Stress",
-                    probableTruthPercent = 41,
-                    probableLiePercent = 59,
-                    audioSourceLabel = "App Audio",
-                    floatingHudVisible = true
-                ),
-                targetDurationSec = 60,
-                canDrawOverlay = true,
-                isAnalyzing = false,
-                onStartWatch = {},
-                onStopAndAnalyze = { stopClicked = true },
-                onCancelWatch = {},
-                onRequestOverlayPermission = {}
-            )
+                    canDrawOverlay = true,
+                    isAnalyzing = false,
+                    onStartWatch = {},
+                    onStopAndAnalyze = { stopClicked = true },
+                    onCancelWatch = {},
+                    onRequestOverlayPermission = {}
+                )
+            }
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("live_screen_watch_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("screen_watch_live_status").assertIsDisplayed()
-        composeRule.onNodeWithTag("stop_screen_watch_button").performClick()
+        composeRule.onNodeWithTag("screen_watch_tracking_window").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("screen_watch_live_status").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("stop_screen_watch_button").performScrollTo().performClick()
         assertTrue(stopClicked)
         ScreenCaptureStateHolder.reset()
     }
@@ -1619,5 +1642,511 @@ class VeriSenseAccuracyAndSecurityTest {
         composeRule.onNodeWithTag("ai_memory_bank_list").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("delete_ai_lesson_button").performScrollTo().performClick()
         assertEquals(parsed.id, deletedId)
+    }
+
+    @Test
+    fun `all 4 themes have distinct palettes shapes persistence and 40 unique synthesized sound effects`() {
+        val originalTheme = ActiveVeriSenseTheme.style
+        try {
+            val themes = AppThemeStyle.entries
+            assertEquals("Expected Cyberpunk, Star Wars, Star Trek, and Hacker themes", 4, themes.size)
+
+            // Every theme must have distinct primary/secondary tokens, M3 color scheme, and shapes
+            val primaryColors = themes.map { it.palette.primaryAccent }.toSet()
+            val secondaryColors = themes.map { it.palette.secondaryAccent }.toSet()
+            assertEquals("Each theme must have a distinct primary accent color", 4, primaryColors.size)
+            assertEquals("Each theme must have a distinct secondary accent color", 4, secondaryColors.size)
+
+            themes.forEach { theme ->
+                ActiveVeriSenseTheme.style = theme
+                val palette = theme.palette
+                assertEquals(palette.primaryAccent, CyanPulse)
+                assertEquals(palette.voidBg, ObsidianVoid)
+                val scheme = buildVeriSenseColorScheme(theme)
+                assertEquals(palette.primaryAccent, scheme.primary)
+                assertNotNull(buildVeriSenseShapes(theme))
+            }
+
+            // Verify AppPreferences persistence for all 4 themes + safe fallback
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val prefs = AppPreferences(context)
+            themes.forEach { theme ->
+                prefs.setThemeStyle(theme)
+                assertEquals(theme, prefs.getThemeStyle())
+            }
+            assertEquals(AppThemeStyle.CYBERPUNK_MECHA, AppThemeStyle.fromId("nonexistent_theme"))
+            prefs.setThemeStyle(AppThemeStyle.CYBERPUNK_MECHA)
+
+            // Verify ViewModel theme switching syncs ActiveVeriSenseTheme & SoundPlayer
+            var soundThemeSeen: AppThemeStyle? = null
+            val playedEffects = mutableListOf<MechaSoundEffect>()
+            val trackingSound = object : SoundPlayer {
+                override var isEnabled: Boolean = true
+                override fun setTheme(theme: AppThemeStyle) {
+                    soundThemeSeen = theme
+                }
+                override fun play(effect: MechaSoundEffect) {
+                    playedEffects.add(effect)
+                }
+                override fun release() {}
+            }
+            var savedTheme: AppThemeStyle? = null
+            val vm = VeriSenseViewModel(
+                reportRepository = null,
+                soundPlayer = trackingSound,
+                onSaveThemeStyle = { savedTheme = it }
+            )
+            vm.selectTheme(AppThemeStyle.STAR_TREK)
+            assertEquals(AppThemeStyle.STAR_TREK, vm.uiState.value.themeStyle)
+            assertEquals(AppThemeStyle.STAR_TREK, ActiveVeriSenseTheme.style)
+            assertEquals(AppThemeStyle.STAR_TREK, soundThemeSeen)
+            assertEquals(AppThemeStyle.STAR_TREK, savedTheme)
+            assertTrue(playedEffects.isNotEmpty())
+            val prevCount = playedEffects.size
+            vm.previewThemeSound()
+            assertTrue("Previewing theme SFX must play an audible cue", playedEffects.size > prevCount)
+
+            // Verify all 4 themes x 10 sound effects = 40 distinct, non-silent PCM16 waveforms
+            val scanStartSignatures = mutableSetOf<Long>()
+            val verdictSignatures = mutableSetOf<Long>()
+            for (theme in themes) {
+                for (effect in MechaSoundEffect.entries) {
+                    val pcm = MechaSoundSynthesizer.synthesize(effect, theme)
+                    assertTrue("PCM for $theme/$effect must be non-empty", pcm.size >= 800)
+                    val peak = pcm.maxOf { abs(it.toInt()) }
+                    assertTrue("PCM for $theme/$effect must be audible (peak=$peak)", peak >= 500)
+                    if (effect == MechaSoundEffect.SCAN_ENGAGE) {
+                        scanStartSignatures.add(pcm.take(600).fold(0L) { acc, s -> acc * 31L + s })
+                    }
+                    if (effect == MechaSoundEffect.VERDICT_LIE_ALERT) {
+                        verdictSignatures.add(pcm.take(600).fold(0L) { acc, s -> acc * 31L + s })
+                    }
+                }
+            }
+            assertEquals("All 4 themes must synthesize unique SCAN_ENGAGE audio signatures", 4, scanStartSignatures.size)
+            assertEquals("All 4 themes must synthesize unique VERDICT_LIE_ALERT audio signatures", 4, verdictSignatures.size)
+        } finally {
+            ActiveVeriSenseTheme.style = originalTheme
+        }
+    }
+
+    @Test
+    fun `local AI co-pilot validates security policies scores accurately injects into Gemini prompts and renders dual-AI banner`() = runTest {
+        // 1. Endpoint URL security validation (SSRF & cleartext public host prevention)
+        assertNull(LocalAiCoPilot.validateEndpointUrl("https://my-ollama-gateway.example.com/v1/chat/completions"))
+        assertNull(LocalAiCoPilot.validateEndpointUrl("http://127.0.0.1:11434/v1/chat/completions"))
+        assertNull(LocalAiCoPilot.validateEndpointUrl("http://localhost:1234/v1/chat/completions"))
+        assertNull(LocalAiCoPilot.validateEndpointUrl("http://192.168.1.42:11434/api/chat"))
+        assertNull(LocalAiCoPilot.validateEndpointUrl("http://10.0.2.2:11434/v1/chat/completions"))
+        assertNull(LocalAiCoPilot.validateEndpointUrl("http://172.16.0.8:11434/v1/chat/completions"))
+
+        assertNotNull("Public cleartext HTTP must be blocked", LocalAiCoPilot.validateEndpointUrl("http://evil.example.com/v1/chat/completions"))
+        assertNotNull("Prefix-spoofed 10.* hostname must be blocked", LocalAiCoPilot.validateEndpointUrl("http://10.evil.com/v1/chat/completions"))
+        assertNotNull("Prefix-spoofed 192.168.* hostname must be blocked", LocalAiCoPilot.validateEndpointUrl("http://192.168.1.evil.com/v1"))
+        assertNotNull("Out-of-range IPv4 octet must be blocked", LocalAiCoPilot.validateEndpointUrl("http://192.168.999.1/v1"))
+        assertNotNull("file:// SSRF scheme must be blocked", LocalAiCoPilot.validateEndpointUrl("file:///etc/passwd"))
+        assertNotNull("javascript: scheme must be blocked", LocalAiCoPilot.validateEndpointUrl("javascript:alert(1)"))
+        assertNotNull("Blank URL must be blocked", LocalAiCoPilot.validateEndpointUrl("   "))
+
+        // 2. Local model filename Play-policy validation (no executable DCL files or path traversal)
+        assertTrue(LocalAiCoPilot.isValidModelFileName("gemma-3-4b-q4.gguf"))
+        assertTrue(LocalAiCoPilot.isValidModelFileName("verisense_local.task"))
+        assertTrue(LocalAiCoPilot.isValidModelFileName("phi3_mini.litertlm"))
+        assertTrue(LocalAiCoPilot.isValidModelFileName("micro_cues.tflite"))
+        assertFalse("Executable .dex must be rejected", LocalAiCoPilot.isValidModelFileName("payload.dex"))
+        assertFalse("Native .so library must be rejected", LocalAiCoPilot.isValidModelFileName("libhack.so"))
+        assertFalse("Executable .jar must be rejected", LocalAiCoPilot.isValidModelFileName("code.jar"))
+        assertFalse("APK must be rejected", LocalAiCoPilot.isValidModelFileName("app.apk"))
+        assertFalse("Path traversal must be rejected", LocalAiCoPilot.isValidModelFileName("../secret.gguf"))
+
+        // 3. Statistical on-device Bayesian co-pilot monotonicity & NaN resilience
+        val coPilot = LocalAiCoPilot()
+        val enabledConfig = LocalAiConfig(
+            enabled = true,
+            mode = LocalAiMode.ON_DEVICE_HYBRID,
+            localModelFileName = "gemma-3-4b.gguf"
+        )
+        val calmSummary = sampleSummary(peakPupilDelta = 1.2f, pitchHz = 135f).copy(
+            peakBrowTension = 0.08f,
+            peakLipCompression = 0.06f,
+            peakMouthAsymmetry = 0.03f,
+            peakPitchDeltaPercent = 1.5f,
+            avgVocalJitterPercent = 1.0f
+        )
+        val stressedSummary = sampleSummary(peakPupilDelta = 16.5f, pitchHz = 195f).copy(
+            peakBrowTension = 0.85f,
+            peakLipCompression = 0.82f,
+            peakMouthAsymmetry = 0.42f,
+            peakPitchDeltaPercent = 18.0f,
+            avgVocalJitterPercent = 7.5f
+        )
+        val calmOpinion = coPilot.computeStatisticalLiveOpinion(enabledConfig, calmSummary, emptyList())
+        val stressedOpinion = coPilot.computeStatisticalLiveOpinion(enabledConfig, stressedSummary, emptyList())
+        assertEquals(100, calmOpinion.truthLikelihoodPercent + calmOpinion.lieLikelihoodPercent)
+        assertEquals(100, stressedOpinion.truthLikelihoodPercent + stressedOpinion.lieLikelihoodPercent)
+        assertTrue("Calm baseline should yield higher truth than lie", calmOpinion.truthLikelihoodPercent > calmOpinion.lieLikelihoodPercent)
+        assertTrue("Stressed multi-channel cues should yield higher lie than truth", stressedOpinion.lieLikelihoodPercent > stressedOpinion.truthLikelihoodPercent)
+        assertTrue(stressedOpinion.lieLikelihoodPercent > calmOpinion.lieLikelihoodPercent)
+
+        val nanSummary = calmSummary.copy(
+            peakPupilDeltaPercent = Float.NaN,
+            peakBrowTension = Float.POSITIVE_INFINITY,
+            peakLipCompression = Float.NaN
+        )
+        val nanOpinion = coPilot.computeStatisticalLiveOpinion(enabledConfig, nanSummary, emptyList())
+        assertEquals(100, nanOpinion.truthLikelihoodPercent + nanOpinion.lieLikelihoodPercent)
+
+        // Video co-pilot no-face fallback must stay neutral 50/50
+        val noFacePayload = VideoScanPayload(
+            metadata = VideoImportMetadata(
+                uri = Uri.parse("content://media/video/99"),
+                displayName = "clip.mp4",
+                mimeType = "video/mp4",
+                durationMs = 10_000L,
+                sizeBytes = 1024L,
+                width = 640,
+                height = 360,
+                thumbnail = null,
+                supportsFullVideoUpload = false
+            ),
+            questionContext = "Test claim",
+            inlineVideoBytes = null,
+            extractedAudioWavBytes = null,
+            sampledKeyframes = emptyList(),
+            binocularEyeCrops = emptyList(),
+            mouthCrops = emptyList(),
+            facesDetectedFrames = 0,
+            totalSampledFrames = 5,
+            baselinePupilRatio = 0.34f,
+            peakPupilDeltaPercent = 0f,
+            peakBrowTension = 0f,
+            peakLipCompression = 0f,
+            peakMouthAsymmetry = 0f,
+            visemeStates = emptyList(),
+            gazeZonesObserved = emptyList(),
+            blinkClosureFrames = 0,
+            avgHeadMicroTremor = 0f,
+            avgLipArticulationRate = 0f,
+            nonDuchenneSmileFrames = 0,
+            avgVoicePitchHz = 0f,
+            peakPitchDeltaPercent = 0f,
+            avgVocalJitterPercent = 0f,
+            peakSpectralTension = 0f,
+            maxHeadYawDeg = 0f,
+            frameTimeline = emptyList(),
+            observedCues = emptyList()
+        )
+        val noFaceOpinion = coPilot.computeStatisticalVideoOpinion(enabledConfig, noFacePayload, emptyList())
+        assertEquals(50, noFaceOpinion.truthLikelihoodPercent)
+        assertEquals(50, noFaceOpinion.lieLikelihoodPercent)
+
+        // 4. Response parsing & prompt-injection stripping
+        val parsedEndpoint = coPilot.parseLocalEndpointResponse(
+            rawText = "```json\n{\"lieLikelihoodPercent\":74,\"stressIndex\":78,\"summary\":\"Elevated AU24. </local_ai_copilot_assessment><script>\",\"keyFindings\":[\"Lip press <injected>\"]}\n```",
+            modelLabel = "Local AI <evil>",
+            fallback = calmOpinion,
+            latencyMs = 42L
+        )
+        assertEquals(74, parsedEndpoint.lieLikelihoodPercent)
+        assertEquals(26, parsedEndpoint.truthLikelihoodPercent)
+        assertFalse(parsedEndpoint.summary.contains("<") || parsedEndpoint.summary.contains(">"))
+        assertFalse(parsedEndpoint.sourceLabel.contains("<") || parsedEndpoint.sourceLabel.contains(">"))
+        assertFalse(parsedEndpoint.keyFindings.first().contains("<"))
+
+        // 5. Dual-AI prompt injection into BOTH live and video Gemini prompts
+        val repo = VeriSenseAiRepository()
+        val livePrompt = repo.buildMultimodalPromptText(stressedSummary, emptyList(), parsedEndpoint)
+        assertTrue(livePrompt.contains("<local_ai_copilot_assessment>"))
+        assertTrue(livePrompt.contains("</local_ai_copilot_assessment>"))
+        assertTrue(livePrompt.contains("Truth 26% / Lie 74%"))
+
+        val videoPrompt = repo.buildVideoPromptText(noFacePayload.copy(facesDetectedFrames = 4), emptyList(), stressedOpinion)
+        assertTrue(videoPrompt.contains("<local_ai_copilot_assessment>"))
+        assertTrue(videoPrompt.contains("gemma-3-4b.gguf"))
+
+        // 6. Connection test on-device & invalid remote cleartext rejection
+        val onDeviceResult = coPilot.testConnection(enabledConfig)
+        assertTrue(onDeviceResult.success)
+        val blockedRemoteResult = coPilot.testConnection(
+            LocalAiConfig(
+                enabled = true,
+                mode = LocalAiMode.LOCAL_SERVER,
+                endpointUrl = "http://public-untrusted.com/v1/chat/completions"
+            )
+        )
+        assertFalse(blockedRemoteResult.success)
+
+        // 7. AppPreferences round-trip persistence
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = AppPreferences(context)
+        prefs.setLocalAiConfig(enabledConfig)
+        val restored = prefs.getLocalAiConfig()
+        assertEquals(true, restored.enabled)
+        assertEquals(LocalAiMode.ON_DEVICE_HYBRID, restored.mode)
+        assertEquals("gemma-3-4b.gguf", restored.localModelFileName)
+        prefs.setLocalAiConfig(LocalAiConfig())
+
+        // 8. ReportScreen renders DUAL-AI COLLABORATION banner when co-pilot opinion is present
+        val sampleReport = AiCueAnalysisReport(
+            id = "rep_dual_ai",
+            timestampMs = System.currentTimeMillis(),
+            question = "Was the statement accurate?",
+            truthLikelihoodPercent = 30,
+            lieLikelihoodPercent = 70,
+            stressDeceptionIndex = 74,
+            verdictBand = "High Deception Risk",
+            executiveSummary = "Both Gemini and Local AI Co-Pilot observed pupil dilation and AU24 lip compression.",
+            confidenceNote = "High visual & audio lock with dual-AI agreement.",
+            factualEstimates = emptyList(),
+            eyeMovement = ModalityBreakdown(72, "Elevated", "Saccadic aversion observed"),
+            pupilDilation = ModalityBreakdown(70, "Elevated", "Pupil dilation +16%"),
+            microExpressions = ModalityBreakdown(68, "Elevated", "Brow furrow AU4 & lip press AU24"),
+            breathingAndVoice = ModalityBreakdown(74, "Elevated", "Pitch spike +18%"),
+            keyCues = listOf("Pupil dilation +16%", "Lip press AU24"),
+            calibrationUsed = true
+        )
+        composeRule.setContent {
+            ReportScreen(
+                uiState = VeriSenseUiState(
+                    aiReportState = AiReportUiState.Success(sampleReport),
+                    lastLocalCoPilotOpinion = stressedOpinion
+                ),
+                onSelectReport = {},
+                onDeleteReport = {},
+                onSaveInvestigation = { _, _, _, _, _ -> },
+                onOpenInvestigations = {},
+                onDismissStatusMessage = {},
+                onNavigateToScanner = {},
+                onSubmitAiCorrection = { _, _ -> },
+                onDeleteLearnedRule = {}
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dual_ai_copilot_banner").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `settings dialog switches themes previews sound toggles live labels and configures local AI co-pilot`() {
+        val selectedTheme = androidx.compose.runtime.mutableStateOf(AppThemeStyle.CYBERPUNK_MECHA)
+        var previewSoundClicks = 0
+        val showLiveLabels = androidx.compose.runtime.mutableStateOf(true)
+        val localConfig = androidx.compose.runtime.mutableStateOf(
+            LocalAiConfig(enabled = false, mode = LocalAiMode.ON_DEVICE_HYBRID)
+        )
+        var testLocalClicks = 0
+
+        composeRule.setContent {
+            SettingsDialog(
+                liveScanDurationSec = 60,
+                isScanRunning = false,
+                useFrontCamera = true,
+                showEyeReticle = true,
+                soundEnabled = true,
+                selectedTheme = selectedTheme.value,
+                showLiveFaceLabels = showLiveLabels.value,
+                localAiConfig = localConfig.value,
+                isTestingLocalAi = false,
+                localAiTestResult = LocalAiConnectionResult(true, "Connected to gemma3:4b (12ms)"),
+                onSelectTheme = { selectedTheme.value = it },
+                onPreviewThemeSound = { previewSoundClicks++ },
+                onToggleLiveFaceLabels = { showLiveLabels.value = !showLiveLabels.value },
+                onUpdateLocalAiConfig = { localConfig.value = it },
+                onTestLocalAi = { testLocalClicks++ },
+                onUpdateDuration = {},
+                onToggleCamera = {},
+                onToggleEyeReticle = {},
+                onToggleSoundEffects = {},
+                onDismiss = {}
+            )
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("theme_selector_panel").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("theme_card_star_wars").performScrollTo().performClick()
+        assertEquals(AppThemeStyle.STAR_WARS, selectedTheme.value)
+        composeRule.onNodeWithTag("theme_card_star_trek").performScrollTo().performClick()
+        assertEquals(AppThemeStyle.STAR_TREK, selectedTheme.value)
+        composeRule.onNodeWithTag("theme_card_hacker").performScrollTo().performClick()
+        assertEquals(AppThemeStyle.HACKER, selectedTheme.value)
+        composeRule.onNodeWithTag("preview_theme_sound_button").performScrollTo().performClick()
+        assertEquals(1, previewSoundClicks)
+
+        composeRule.onNodeWithTag("settings_live_labels_switch").performScrollTo().performClick()
+        assertFalse(showLiveLabels.value)
+
+        composeRule.onNodeWithTag("local_ai_settings_panel").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("local_ai_enable_switch").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue(localConfig.value.enabled)
+        composeRule.onNodeWithTag("attach_local_model_button").performScrollTo().assertIsDisplayed()
+
+        // Switch live to Local Server mode and verify server fields + connection test button
+        composeRule.onNodeWithTag("local_ai_mode_local_server").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(LocalAiMode.LOCAL_SERVER, localConfig.value.mode)
+        composeRule.onNodeWithTag("local_ai_endpoint_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("local_ai_model_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("test_local_ai_button").performScrollTo().performClick()
+        assertEquals(1, testLocalClicks)
+        composeRule.onNodeWithTag("local_ai_test_status").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `live screen tracking preview renders who and what biometrics and displays inside screen watch window`() {
+        ScreenCaptureStateHolder.reset()
+        val srcBitmap = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888)
+        srcBitmap.eraseColor(AndroidColor.rgb(22, 32, 48))
+
+        val primaryFace = Rect(180, 70, 340, 250)
+        val secondaryFace = Rect(440, 90, 560, 230)
+        val leftEye = Rect(205, 115, 245, 138)
+        val rightEye = Rect(275, 115, 315, 138)
+        val mouth = Rect(222, 188, 298, 222)
+
+        val lockedPreview = renderAnnotatedTrackingPreview(
+            frameBitmap = srcBitmap,
+            allFaceBoxes = listOf(primaryFace, secondaryFace),
+            primaryFaceBox = primaryFace,
+            leftEyeRect = leftEye,
+            rightEyeRect = rightEye,
+            mouthRect = mouth,
+            gazeZone = "Center",
+            viseme = "OPEN",
+            outcomeLabel = "Elevated Stress (T 39% / L 61%)",
+            accentColor = AndroidColor.CYAN,
+            secondaryColor = AndroidColor.MAGENTA
+        )
+        assertEquals(320, lockedPreview.width)
+        assertEquals(192, lockedPreview.height)
+        assertFalse(lockedPreview.isRecycled)
+
+        // Verify scanning-only preview (no face detected) also renders safely
+        val scanningPreview = renderAnnotatedTrackingPreview(
+            frameBitmap = srcBitmap,
+            allFaceBoxes = emptyList(),
+            primaryFaceBox = null,
+            leftEyeRect = null,
+            rightEyeRect = null,
+            mouthRect = null,
+            gazeZone = "Scanning",
+            viseme = "NEUTRAL",
+            outcomeLabel = "Scanning screen…",
+            accentColor = AndroidColor.CYAN,
+            secondaryColor = AndroidColor.MAGENTA
+        )
+        assertEquals(320, scanningPreview.width)
+        assertEquals(192, scanningPreview.height)
+
+        // Publish preview to ScreenCaptureStateHolder and verify Compose LiveScreenWatchPanel displays WHO & WHAT
+        ScreenCaptureStateHolder.updateTrackingPreview(lockedPreview)
+        assertNotNull(ScreenCaptureStateHolder.liveTrackingPreview.value)
+
+        composeRule.setContent {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                LiveScreenWatchPanel(
+                    screenWatchState = ScreenCaptureLiveState(
+                        isActive = true,
+                        elapsedSec = 12,
+                        targetDurationSec = 60,
+                        faceDetected = true,
+                        faceCountOnScreen = 2,
+                        trackedSubjectLabel = "Primary Speaker Locked (2 faces visible)",
+                        trackedTargetsSummary = "Pupils +9% • Gaze Center • Lips OPEN • Voice 152Hz",
+                        framesAnalyzed = 16,
+                        previewFrameSeq = 16,
+                        liveObservations = listOf("Pupil Dilation +9%", "Lip Press (AU24)"),
+                        probableOutcomeLabel = "Elevated Stress",
+                        probableTruthPercent = 39,
+                        probableLiePercent = 61,
+                        audioSourceLabel = "App Audio",
+                        floatingHudVisible = true
+                    ),
+                    targetDurationSec = 60,
+                    canDrawOverlay = true,
+                    isAnalyzing = false,
+                    onStartWatch = {},
+                    onStopAndAnalyze = {},
+                    onCancelWatch = {},
+                    onRequestOverlayPermission = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("screen_watch_tracking_window").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("WHO: Primary Speaker Locked (2 faces visible)").assertIsDisplayed()
+        composeRule.onNodeWithText("TRACKING: Pupils +9% • Gaze Center • Lips OPEN • Voice 152Hz").assertIsDisplayed()
+
+        ScreenCaptureStateHolder.reset()
+        assertNull("Reset must clear liveTrackingPreview", ScreenCaptureStateHolder.liveTrackingPreview.value)
+        srcBitmap.recycle()
+    }
+
+    @Test
+    fun `audio playback pipeline resamples to 48kHz stereo with drain tail persists sound preference and auto-unmutes on preview`() {
+        // 1. Verify 44.1kHz -> 48kHz stereo interleaving + 140ms trailing zero-silence drain tail
+        val mono44 = MechaSoundSynthesizer.synthesize(MechaSoundEffect.TRANSFORM_EXPAND, AppThemeStyle.STAR_WARS)
+        val monoPeak = mono44.maxOf { abs(it.toInt()) }
+        assertTrue("Normalized peak should be loud and clear (>= 26000, was $monoPeak)", monoPeak >= 26_000)
+
+        val stereo48 = prepareStereoPcmWithTail(mono44, srcRateHz = 44_100, dstRateHz = 48_000, tailMs = 140)
+        assertEquals("Stereo buffer must contain even L/R pairs", 0, stereo48.size % 2)
+        val expectedFrames = ((mono44.size.toLong() * 48_000L) / 44_100L).toInt() + (48_000 * 140 / 1000)
+        assertEquals(expectedFrames * 2, stereo48.size)
+        // L and R channels must match across active audio frames
+        for (frame in 0 until 200) {
+            assertEquals("L/R channels must match at frame $frame", stereo48[frame * 2], stereo48[frame * 2 + 1])
+        }
+        // Tail must be pure zero silence so AudioTrack drains cleanly without clicks
+        val tailStart = stereo48.size - 1000
+        for (i in tailStart until stereo48.size) {
+            assertEquals("Drain tail must be zero-padded", 0.toShort(), stereo48[i])
+        }
+
+        // 2. Verify mono fallback helper preserves signal and tail
+        val monoTail = prepareMonoPcmWithTail(mono44, srcRateHz = 44_100, dstRateHz = 44_100, tailMs = 100)
+        assertEquals(mono44.size + 4410, monoTail.size)
+        assertEquals(0.toShort(), monoTail.last())
+
+        // 3. Verify AppPreferences soundEnabled persistence
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = AppPreferences(context)
+        prefs.setSoundEnabled(false)
+        assertFalse(prefs.getSoundEnabled())
+        prefs.setSoundEnabled(true)
+        assertTrue(prefs.getSoundEnabled())
+
+        // 4. Verify previewThemeSound() auto-unmutes and triggers playback even if sound was muted
+        val played = mutableListOf<MechaSoundEffect>()
+        val spySound = object : SoundPlayer {
+            override var isEnabled: Boolean = false
+            override fun setTheme(theme: AppThemeStyle) {}
+            override fun play(effect: MechaSoundEffect) {
+                if (isEnabled) played.add(effect)
+            }
+            override fun release() {}
+        }
+        var savedSoundPref: Boolean? = null
+        val vm = VeriSenseViewModel(
+            reportRepository = null,
+            soundPlayer = spySound,
+            initialSoundEnabled = false,
+            onSaveSoundEnabled = { savedSoundPref = it }
+        )
+        assertFalse(vm.uiState.value.soundEnabled)
+        assertFalse(spySound.isEnabled)
+        vm.previewThemeSound()
+        assertTrue("previewThemeSound must auto-unmute soundEnabled", vm.uiState.value.soundEnabled)
+        assertTrue(spySound.isEnabled)
+        assertEquals(true, savedSoundPref)
+        assertTrue("previewThemeSound must play an audible cue", played.contains(MechaSoundEffect.ANALYZE_DEPLOY))
+
+        // 5. Stress-test real MechaSoundEngine rapid theme switching & release without crashes
+        val realEngine = MechaSoundEngine(AppThemeStyle.CYBERPUNK_MECHA)
+        AppThemeStyle.entries.forEach { theme ->
+            realEngine.setTheme(theme)
+            realEngine.play(MechaSoundEffect.UI_SHIFT)
+        }
+        realEngine.release()
+        assertFalse(realEngine.isEnabled)
     }
 }

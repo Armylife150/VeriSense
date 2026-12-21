@@ -6,6 +6,10 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.LocalAiConfig
+import com.example.ai.LocalAiConnectionResult
+import com.example.ai.LocalAiCoPilot
+import com.example.ai.LocalAiSecondOpinion
 import com.example.ai.VeriSenseAiRepository
 import com.example.audio.MechaSoundEffect
 import com.example.audio.MechaSoundEngine
@@ -36,6 +40,8 @@ import com.example.sensors.ScreenCaptureStateHolder
 import com.example.sensors.VideoFileAnalyzer
 import com.example.sensors.VisionFrameOutput
 import com.example.sensors.VoiceBreathAnalyzer
+import com.example.ui.theme.ActiveVeriSenseTheme
+import com.example.ui.theme.AppThemeStyle
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
@@ -76,12 +82,18 @@ data class VeriSenseUiState(
     val savedInvestigations: List<SavedInvestigation> = emptyList(),
     val investigationStatusMessage: String? = null,
     val showEyeReticle: Boolean = true,
+    val showLiveFaceLabels: Boolean = true,
     val isFullScreenScanner: Boolean = false,
     val importedVideo: VideoImportMetadata? = null,
     val videoQuestionContext: String = "",
     val isLoadingVideoMeta: Boolean = false,
     val cloudSyncError: String? = null,
     val soundEnabled: Boolean = true,
+    val themeStyle: AppThemeStyle = AppThemeStyle.CYBERPUNK_MECHA,
+    val localAiConfig: LocalAiConfig = LocalAiConfig(),
+    val isTestingLocalAi: Boolean = false,
+    val localAiTestResult: LocalAiConnectionResult? = null,
+    val lastLocalCoPilotOpinion: LocalAiSecondOpinion? = null,
     val learnedAiRules: List<AiFeedbackRule> = emptyList(),
     val isCoachingAi: Boolean = false,
     val lastAiCoachReply: String? = null,
@@ -90,6 +102,7 @@ data class VeriSenseUiState(
 
 class VeriSenseViewModel(
     private val aiRepository: VeriSenseAiRepository = VeriSenseAiRepository(),
+    private val localAiCoPilot: LocalAiCoPilot = LocalAiCoPilot(),
     private val videoFileAnalyzer: VideoFileAnalyzer = VideoFileAnalyzer(),
     private val reportRepository: ScanReportRepository? = null,
     private val investigationRepository: InvestigationRepository? = null,
@@ -99,7 +112,15 @@ class VeriSenseViewModel(
     initialScanDurationSec: Int = MIN_SCAN_DURATION_SEC,
     private val onSaveScanDuration: ((Int) -> Unit)? = null,
     initialLearnedRules: List<AiFeedbackRule> = emptyList(),
-    private val onSaveLearnedRules: ((List<AiFeedbackRule>) -> Unit)? = null
+    private val onSaveLearnedRules: ((List<AiFeedbackRule>) -> Unit)? = null,
+    initialThemeStyle: AppThemeStyle = AppThemeStyle.CYBERPUNK_MECHA,
+    private val onSaveThemeStyle: ((AppThemeStyle) -> Unit)? = null,
+    initialLocalAiConfig: LocalAiConfig = LocalAiConfig(),
+    private val onSaveLocalAiConfig: ((LocalAiConfig) -> Unit)? = null,
+    initialShowLiveFaceLabels: Boolean = true,
+    private val onSaveShowLiveFaceLabels: ((Boolean) -> Unit)? = null,
+    initialSoundEnabled: Boolean = true,
+    private val onSaveSoundEnabled: ((Boolean) -> Unit)? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -108,6 +129,10 @@ class VeriSenseViewModel(
                 MIN_SCAN_DURATION_SEC,
                 MAX_SCAN_DURATION_SEC
             ),
+            soundEnabled = initialSoundEnabled,
+            showLiveFaceLabels = initialShowLiveFaceLabels,
+            themeStyle = initialThemeStyle,
+            localAiConfig = initialLocalAiConfig,
             learnedAiRules = initialLearnedRules.take(25)
         )
     )
@@ -124,6 +149,9 @@ class VeriSenseViewModel(
     private var lastSeriesPushMs = 0L
 
     init {
+        ActiveVeriSenseTheme.style = initialThemeStyle
+        soundPlayer.isEnabled = initialSoundEnabled
+        soundPlayer.setTheme(initialThemeStyle)
         if (reportRepository != null) {
             viewModelScope.launch {
                 try {
@@ -256,6 +284,7 @@ class VeriSenseViewModel(
         val nextEnabled = !_uiState.value.soundEnabled
         soundPlayer.isEnabled = nextEnabled
         _uiState.update { it.copy(soundEnabled = nextEnabled) }
+        onSaveSoundEnabled?.invoke(nextEnabled)
         if (nextEnabled) {
             soundPlayer.play(MechaSoundEffect.TRANSFORM_EXPAND)
         }
@@ -269,6 +298,51 @@ class VeriSenseViewModel(
         }
         _uiState.update { it.copy(liveScanDurationSec = clamped) }
         onSaveScanDuration?.invoke(clamped)
+    }
+
+    fun selectTheme(style: AppThemeStyle) {
+        ActiveVeriSenseTheme.style = style
+        soundPlayer.setTheme(style)
+        _uiState.update { it.copy(themeStyle = style) }
+        onSaveThemeStyle?.invoke(style)
+        soundPlayer.play(MechaSoundEffect.TRANSFORM_EXPAND)
+    }
+
+    fun previewThemeSound() {
+        if (!_uiState.value.soundEnabled) {
+            soundPlayer.isEnabled = true
+            _uiState.update { it.copy(soundEnabled = true) }
+            onSaveSoundEnabled?.invoke(true)
+        }
+        soundPlayer.setTheme(_uiState.value.themeStyle)
+        soundPlayer.play(MechaSoundEffect.ANALYZE_DEPLOY)
+    }
+
+    fun toggleLiveFaceLabels() {
+        val next = !_uiState.value.showLiveFaceLabels
+        soundPlayer.play(MechaSoundEffect.UI_SHIFT)
+        _uiState.update { it.copy(showLiveFaceLabels = next) }
+        onSaveShowLiveFaceLabels?.invoke(next)
+    }
+
+    fun updateLocalAiConfig(config: LocalAiConfig) {
+        _uiState.update { it.copy(localAiConfig = config, localAiTestResult = null) }
+        onSaveLocalAiConfig?.invoke(config)
+    }
+
+    fun testLocalAiConnection() {
+        val cfg = _uiState.value.localAiConfig
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingLocalAi = true, localAiTestResult = null) }
+            val res = localAiCoPilot.testConnection(cfg)
+            soundPlayer.play(if (res.success) MechaSoundEffect.CALIBRATION_LOCK else MechaSoundEffect.POWER_DOWN)
+            _uiState.update {
+                it.copy(
+                    isTestingLocalAi = false,
+                    localAiTestResult = res
+                )
+            }
+        }
     }
 
     fun selectTab(tab: AppTab) {
@@ -364,9 +438,27 @@ class VeriSenseViewModel(
                         _uiState.update { it.copy(aiReportState = AiReportUiState.Streaming(msg)) }
                     }
                 )
+                val localConfig = _uiState.value.localAiConfig
+                val localOpinion = if (localConfig.enabled) {
+                    _uiState.update {
+                        it.copy(aiReportState = AiReportUiState.Streaming("Consulting Local AI Co-Pilot before Gemini fusion…"))
+                    }
+                    try {
+                        localAiCoPilot.evaluateVideoScan(localConfig, payload, _uiState.value.learnedAiRules)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Local AI co-pilot failed on imported video; continuing with Gemini", e)
+                        null
+                    }
+                } else {
+                    null
+                }
+                _uiState.update { it.copy(lastLocalCoPilotOpinion = localOpinion) }
                 val report = aiRepository.analyzeImportedVideo(
                     payload = payload,
-                    learnedRules = _uiState.value.learnedAiRules
+                    learnedRules = _uiState.value.learnedAiRules,
+                    localCoPilotOpinion = localOpinion
                 ) { msg ->
                     _uiState.update { it.copy(aiReportState = AiReportUiState.Streaming(msg)) }
                 }
@@ -425,9 +517,27 @@ class VeriSenseViewModel(
 
         analysisJob = viewModelScope.launch {
             try {
+                val localConfig = _uiState.value.localAiConfig
+                val localOpinion = if (localConfig.enabled) {
+                    _uiState.update {
+                        it.copy(aiReportState = AiReportUiState.Streaming("Consulting Local AI Co-Pilot + Gemini on screen video…"))
+                    }
+                    try {
+                        localAiCoPilot.evaluateVideoScan(localConfig, payload, _uiState.value.learnedAiRules)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Local AI co-pilot failed on screen video; continuing with Gemini", e)
+                        null
+                    }
+                } else {
+                    null
+                }
+                _uiState.update { it.copy(lastLocalCoPilotOpinion = localOpinion) }
                 val report = aiRepository.analyzeImportedVideo(
                     payload = payload,
-                    learnedRules = _uiState.value.learnedAiRules
+                    learnedRules = _uiState.value.learnedAiRules,
+                    localCoPilotOpinion = localOpinion
                 ) { msg ->
                     _uiState.update { it.copy(aiReportState = AiReportUiState.Streaming(msg)) }
                 }
@@ -489,10 +599,12 @@ class VeriSenseViewModel(
 
     fun selectReport(reportId: String) {
         val target = _uiState.value.sessionReports.firstOrNull { it.id == reportId } ?: return
+        val isLatest = _uiState.value.sessionReports.firstOrNull()?.id == reportId
         _uiState.update {
             it.copy(
                 selectedReportId = reportId,
-                aiReportState = AiReportUiState.Success(target)
+                aiReportState = AiReportUiState.Success(target),
+                lastLocalCoPilotOpinion = if (isLatest) it.lastLocalCoPilotOpinion else null
             )
         }
     }
@@ -1084,9 +1196,27 @@ class VeriSenseViewModel(
 
         analysisJob = viewModelScope.launch {
             try {
+                val localConfig = _uiState.value.localAiConfig
+                val localOpinion = if (localConfig.enabled) {
+                    _uiState.update {
+                        it.copy(aiReportState = AiReportUiState.Streaming("Consulting Local AI Co-Pilot + Gemini (Dual-AI Fusion)…"))
+                    }
+                    try {
+                        localAiCoPilot.evaluateLiveScan(localConfig, summary, _uiState.value.learnedAiRules)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Local AI co-pilot failed on live scan; continuing with Gemini", e)
+                        null
+                    }
+                } else {
+                    null
+                }
+                _uiState.update { it.copy(lastLocalCoPilotOpinion = localOpinion) }
                 val report = aiRepository.analyzeScan(
                     summary = summary,
-                    learnedRules = _uiState.value.learnedAiRules
+                    learnedRules = _uiState.value.learnedAiRules,
+                    localCoPilotOpinion = localOpinion
                 ) { note ->
                     _uiState.update { it.copy(aiReportState = AiReportUiState.Streaming(note)) }
                 }

@@ -1,5 +1,6 @@
 package com.example
 
+import android.media.AudioManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -88,6 +89,7 @@ import com.example.ui.screens.InvestigationsScreen
 import com.example.ui.screens.ReportScreen
 import com.example.ui.screens.ScannerScreen
 import com.example.ui.screens.VideoImportScreen
+import com.example.ui.theme.ActiveVeriSenseTheme
 import com.example.ui.theme.AmberCaution
 import com.example.ui.theme.CyberMagenta
 import com.example.ui.theme.CyanContainer
@@ -111,10 +113,16 @@ class MainActivity : ComponentActivity() {
         // STEP 1: Configure Firebase App Check with launch intent before any UI or ViewModels.
         configureAppCheck(this, intent)
 
+        // Restore saved theme style before rendering any Compose UI.
+        ActiveVeriSenseTheme.style = AppPreferences(applicationContext).getThemeStyle()
+
+        // Ensure hardware volume buttons control STREAM_MUSIC (used by themed SFX & evidence playback).
+        volumeControlStream = AudioManager.STREAM_MUSIC
+
         enableEdgeToEdge()
 
         setContent {
-            VeriSenseTheme {
+            VeriSenseTheme(themeStyle = ActiveVeriSenseTheme.style) {
                 VeriSenseRoot()
             }
         }
@@ -170,7 +178,15 @@ fun VeriSenseRoot() {
                             initialScanDurationSec = prefs.getLiveScanDurationSec(),
                             onSaveScanDuration = prefs::setLiveScanDurationSec,
                             initialLearnedRules = prefs.getAiFeedbackRules(),
-                            onSaveLearnedRules = prefs::saveAiFeedbackRules
+                            onSaveLearnedRules = prefs::saveAiFeedbackRules,
+                            initialThemeStyle = prefs.getThemeStyle(),
+                            onSaveThemeStyle = prefs::setThemeStyle,
+                            initialLocalAiConfig = prefs.getLocalAiConfig(),
+                            onSaveLocalAiConfig = prefs::setLocalAiConfig,
+                            initialShowLiveFaceLabels = prefs.getShowLiveFaceLabels(),
+                            onSaveShowLiveFaceLabels = prefs::setShowLiveFaceLabels,
+                            initialSoundEnabled = prefs.getSoundEnabled(),
+                            onSaveSoundEnabled = prefs::setSoundEnabled
                         )
                     }
                 }
@@ -206,7 +222,15 @@ fun VeriSenseRoot() {
                             initialScanDurationSec = prefs.getLiveScanDurationSec(),
                             onSaveScanDuration = prefs::setLiveScanDurationSec,
                             initialLearnedRules = prefs.getAiFeedbackRules(),
-                            onSaveLearnedRules = prefs::saveAiFeedbackRules
+                            onSaveLearnedRules = prefs::saveAiFeedbackRules,
+                            initialThemeStyle = prefs.getThemeStyle(),
+                            onSaveThemeStyle = prefs::setThemeStyle,
+                            initialLocalAiConfig = prefs.getLocalAiConfig(),
+                            onSaveLocalAiConfig = prefs::setLocalAiConfig,
+                            initialShowLiveFaceLabels = prefs.getShowLiveFaceLabels(),
+                            onSaveShowLiveFaceLabels = prefs::setShowLiveFaceLabels,
+                            initialSoundEnabled = prefs.getSoundEnabled(),
+                            onSaveSoundEnabled = prefs::setSoundEnabled
                         )
                     }
                 }
@@ -251,6 +275,16 @@ fun VeriSenseApp(
             useFrontCamera = uiState.useFrontCamera,
             showEyeReticle = uiState.showEyeReticle,
             soundEnabled = uiState.soundEnabled,
+            selectedTheme = uiState.themeStyle,
+            showLiveFaceLabels = uiState.showLiveFaceLabels,
+            localAiConfig = uiState.localAiConfig,
+            isTestingLocalAi = uiState.isTestingLocalAi,
+            localAiTestResult = uiState.localAiTestResult,
+            onSelectTheme = viewModel::selectTheme,
+            onPreviewThemeSound = viewModel::previewThemeSound,
+            onToggleLiveFaceLabels = viewModel::toggleLiveFaceLabels,
+            onUpdateLocalAiConfig = viewModel::updateLocalAiConfig,
+            onTestLocalAi = viewModel::testLocalAiConnection,
             onUpdateDuration = viewModel::updateLiveScanDuration,
             onToggleCamera = viewModel::toggleCameraLens,
             onToggleEyeReticle = viewModel::toggleEyeReticle,

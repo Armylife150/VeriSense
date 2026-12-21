@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.graphics.BitmapFactory
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
 import android.util.Log
@@ -441,6 +442,12 @@ private fun LiveCaptureReviewCard(
                                         isPlaying = false
                                     } else {
                                         val mp = mediaPlayer ?: MediaPlayer().apply {
+                                            setAudioAttributes(
+                                                AudioAttributes.Builder()
+                                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                                    .build()
+                                            )
                                             setDataSource(audioFile.absolutePath)
                                             prepare()
                                             durationMs = duration.coerceAtLeast(0)

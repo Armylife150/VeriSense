@@ -299,12 +299,14 @@ fun ScannerScreen(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                LiveFaceDiagnosisOverlay(
-                    telemetry = uiState.telemetry,
-                    scanPhase = uiState.scanPhase,
-                    isFullScreen = false,
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (uiState.showLiveFaceLabels) {
+                    LiveFaceDiagnosisOverlay(
+                        telemetry = uiState.telemetry,
+                        scanPhase = uiState.scanPhase,
+                        isFullScreen = false,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
 
                 // Top-left live status pill
                 Row(
@@ -671,12 +673,14 @@ private fun FullScreenScannerView(
             modifier = Modifier.fillMaxSize()
         )
 
-        LiveFaceDiagnosisOverlay(
-            telemetry = uiState.telemetry,
-            scanPhase = uiState.scanPhase,
-            isFullScreen = true,
-            modifier = Modifier.fillMaxSize()
-        )
+        if (uiState.showLiveFaceLabels) {
+            LiveFaceDiagnosisOverlay(
+                telemetry = uiState.telemetry,
+                scanPhase = uiState.scanPhase,
+                isFullScreen = true,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // Top floating status + camera/exit controls
         Box(

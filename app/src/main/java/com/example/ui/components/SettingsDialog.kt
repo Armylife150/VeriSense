@@ -1,7 +1,14 @@
 package com.example.ui.components
 
+import android.content.Intent
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -13,23 +20,34 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -37,17 +55,31 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.ai.LocalAiConfig
+import com.example.ai.LocalAiConnectionResult
+import com.example.ai.LocalAiCoPilot
+import com.example.ai.LocalAiMode
 import com.example.ui.theme.AmberCaution
+import com.example.ui.theme.AppThemeStyle
+import com.example.ui.theme.CrimsonAlert
 import com.example.ui.theme.CyberMagenta
 import com.example.ui.theme.CyanPulse
 import com.example.ui.theme.EmeraldSignal
@@ -94,13 +126,65 @@ fun SettingsDialog(
     useFrontCamera: Boolean,
     showEyeReticle: Boolean,
     soundEnabled: Boolean,
+    selectedTheme: AppThemeStyle = AppThemeStyle.CYBERPUNK_MECHA,
+    showLiveFaceLabels: Boolean = true,
+    localAiConfig: LocalAiConfig = LocalAiConfig(),
+    isTestingLocalAi: Boolean = false,
+    localAiTestResult: LocalAiConnectionResult? = null,
+    onSelectTheme: (AppThemeStyle) -> Unit = {},
+    onPreviewThemeSound: () -> Unit = {},
+    onToggleLiveFaceLabels: () -> Unit = {},
+    onUpdateLocalAiConfig: (LocalAiConfig) -> Unit = {},
+    onTestLocalAi: () -> Unit = {},
     onUpdateDuration: (Int) -> Unit,
     onToggleCamera: () -> Unit,
     onToggleEyeReticle: () -> Unit,
     onToggleSoundEffects: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val safeDuration = liveScanDurationSec.coerceIn(MIN_SCAN_DURATION_SEC, MAX_SCAN_DURATION_SEC)
+    var modelFileError by remember { mutableStateOf<String?>(null) }
+
+    // Zero-permission SAF document picker for optional local model file attachment (.gguf / .task / .litertlm / .tflite)
+    val modelFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            var resolvedName = uri.lastPathSegment?.substringAfterLast('/') ?: "local_model.gguf"
+            try {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            val name = c.getString(idx)
+                            if (!name.isNullOrBlank()) resolvedName = name
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            if (!LocalAiCoPilot.isValidModelFileName(resolvedName)) {
+                modelFileError = "Select a model data file (.gguf, .task, .litertlm, .tflite, .bin, or .onnx)."
+            } else {
+                modelFileError = null
+                try {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Exception) {
+                }
+                onUpdateLocalAiConfig(
+                    localAiConfig.copy(
+                        enabled = true,
+                        localModelFileName = resolvedName.take(180),
+                        localModelUri = uri.toString().take(400)
+                    )
+                )
+            }
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -109,7 +193,7 @@ fun SettingsDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
                 .testTag("settings_dialog"),
             shape = RoundedCornerShape(20.dp),
             color = ObsidianSurface,
@@ -145,7 +229,7 @@ fun SettingsDialog(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "SCANNER TIMING & BIOMETRIC PREFERENCES",
+                                text = "THEMES • AUDIO • LOCAL AI CO-PILOT • TIMING",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = CyanPulse
                             )
@@ -164,7 +248,418 @@ fun SettingsDialog(
                     }
                 }
 
-                // Live Test Duration Section
+                // =============================================================
+                // SECTION 1: VISUAL THEME & SOUND PACK SELECTOR
+                // =============================================================
+                HoloPanel(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("theme_selector_panel"),
+                    accent = CyberMagenta,
+                    contentPadding = 14.dp
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Palette,
+                                    contentDescription = null,
+                                    tint = CyberMagenta,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Theme & Sound Pack",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = onPreviewThemeSound,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("preview_theme_sound_button"),
+                                shape = HoloButtonShape,
+                                border = BorderStroke(1.dp, CyanPulse.copy(alpha = 0.65f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = "Preview active theme sound",
+                                    tint = CyanPulse,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Test SFX",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = CyanPulse
+                                )
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AppThemeStyle.entries.forEach { theme ->
+                                val isSelected = theme == selectedTheme
+                                val p = theme.palette
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isSelected) p.primaryContainer.copy(alpha = 0.72f) else ObsidianVoid.copy(alpha = 0.75f),
+                                    border = BorderStroke(
+                                        width = if (isSelected) 1.6.dp else 1.dp,
+                                        color = if (isSelected) p.primaryAccent else ObsidianBorder.copy(alpha = 0.75f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("theme_card_${theme.id}")
+                                        .clickable { onSelectTheme(theme) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        // Color swatch trio previewing the theme's signature accents
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(12.dp)
+                                                    .clip(CircleShape)
+                                                    .background(p.primaryAccent)
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(12.dp)
+                                                    .clip(CircleShape)
+                                                    .background(p.secondaryAccent)
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(12.dp)
+                                                    .clip(CircleShape)
+                                                    .background(p.emeraldSignal)
+                                            )
+                                        }
+
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = theme.displayName,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isSelected) p.primaryAccent else MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = p.primaryAccent.copy(alpha = 0.16f)
+                                                ) {
+                                                    Text(
+                                                        text = theme.badgeLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = p.primaryAccent,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = theme.subtitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Filled.CheckCircle,
+                                                contentDescription = "Selected theme",
+                                                tint = p.primaryAccent,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // =============================================================
+                // SECTION 2: LOCAL AI CO-PILOT (HAND-IN-HAND WITH GEMINI)
+                // =============================================================
+                HoloPanel(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("local_ai_settings_panel"),
+                    accent = EmeraldSignal,
+                    contentPadding = 14.dp
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Memory,
+                                    contentDescription = null,
+                                    tint = EmeraldSignal,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Local AI Co-Pilot (Dual-AI)",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "WORKS HAND-IN-HAND WITH GEMINI",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EmeraldSignal
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = localAiConfig.enabled,
+                                onCheckedChange = { enabled ->
+                                    onUpdateLocalAiConfig(localAiConfig.copy(enabled = enabled))
+                                },
+                                modifier = Modifier.testTag("local_ai_enable_switch"),
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = ObsidianVoid,
+                                    checkedTrackColor = EmeraldSignal,
+                                    uncheckedTrackColor = ObsidianElevated
+                                )
+                            )
+                        }
+
+                        Text(
+                            text = "Pair a local AI model alongside VeriSense's cloud Gemini engine. Your local model independently evaluates eye, lip, and voice biometrics, then cross-checks with Gemini for a stronger Dual-AI verdict.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        if (localAiConfig.enabled) {
+                            // Mode selector chips
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                LocalAiMode.entries.forEach { mode ->
+                                    val selected = localAiConfig.mode == mode
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { onUpdateLocalAiConfig(localAiConfig.copy(mode = mode)) },
+                                        modifier = Modifier.testTag("local_ai_mode_${mode.id}"),
+                                        label = {
+                                            Text(
+                                                text = mode.label,
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = EmeraldSignal.copy(alpha = 0.22f),
+                                            selectedLabelColor = EmeraldSignal,
+                                            containerColor = ObsidianElevated,
+                                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    )
+                                }
+                            }
+
+                            if (localAiConfig.mode == LocalAiMode.ON_DEVICE_HYBRID) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = ObsidianVoid.copy(alpha = 0.75f),
+                                    border = BorderStroke(1.dp, ObsidianBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = if (localAiConfig.localModelFileName.isNotBlank()) {
+                                                "Attached Model: ${localAiConfig.localModelFileName}"
+                                            } else {
+                                                "Built-in On-Device Biometric Co-Pilot active (optional: attach a .gguf, .task, .litertlm, or .tflite model file)."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (localAiConfig.localModelFileName.isNotBlank()) EmeraldSignal else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = { modelFilePicker.launch(arrayOf("*/*")) },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(48.dp)
+                                                    .testTag("attach_local_model_button"),
+                                                shape = HoloButtonShape,
+                                                border = BorderStroke(1.dp, EmeraldSignal.copy(alpha = 0.6f))
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.AttachFile,
+                                                    contentDescription = null,
+                                                    tint = EmeraldSignal,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = if (localAiConfig.localModelFileName.isBlank()) "Select Model File" else "Change File",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = EmeraldSignal
+                                                )
+                                            }
+                                            if (localAiConfig.localModelFileName.isNotBlank()) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        onUpdateLocalAiConfig(
+                                                            localAiConfig.copy(localModelFileName = "", localModelUri = "")
+                                                        )
+                                                    },
+                                                    modifier = Modifier
+                                                        .height(48.dp)
+                                                        .testTag("clear_local_model_button"),
+                                                    shape = HoloButtonShape,
+                                                    border = BorderStroke(1.dp, CrimsonAlert.copy(alpha = 0.5f))
+                                                ) {
+                                                    Text(
+                                                        text = "Remove",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = CrimsonAlert
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (!modelFileError.isNullOrBlank()) {
+                                            Text(
+                                                text = modelFileError!!,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = CrimsonAlert
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                // Local Server (Ollama / LM Studio / LocalAI / OpenAI-compatible)
+                                val urlError = LocalAiCoPilot.validateEndpointUrl(localAiConfig.endpointUrl)
+                                OutlinedTextField(
+                                    value = localAiConfig.endpointUrl,
+                                    onValueChange = { url ->
+                                        onUpdateLocalAiConfig(localAiConfig.copy(endpointUrl = url.take(300)))
+                                    },
+                                    label = { Text("Local AI Endpoint URL (Ollama / OpenAI)") },
+                                    placeholder = { Text("http://127.0.0.1:11434/v1/chat/completions") },
+                                    singleLine = true,
+                                    isError = urlError != null,
+                                    supportingText = if (urlError != null) {
+                                        { Text(urlError, color = CrimsonAlert) }
+                                    } else {
+                                        null
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("local_ai_endpoint_input"),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = EmeraldSignal,
+                                        unfocusedBorderColor = ObsidianBorder,
+                                        focusedLabelColor = EmeraldSignal
+                                    )
+                                )
+                                OutlinedTextField(
+                                    value = localAiConfig.modelName,
+                                    onValueChange = { name ->
+                                        onUpdateLocalAiConfig(localAiConfig.copy(modelName = name.take(80)))
+                                    },
+                                    label = { Text("Local Model Name") },
+                                    placeholder = { Text("gemma3:4b or llama3.2:3b") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("local_ai_model_input"),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = EmeraldSignal,
+                                        unfocusedBorderColor = ObsidianBorder,
+                                        focusedLabelColor = EmeraldSignal
+                                    )
+                                )
+                            }
+
+                            Button(
+                                onClick = onTestLocalAi,
+                                enabled = !isTestingLocalAi,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("test_local_ai_button"),
+                                shape = HoloButtonShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = EmeraldSignal,
+                                    contentColor = ObsidianVoid
+                                )
+                            ) {
+                                if (isTestingLocalAi) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = ObsidianVoid
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Testing Local AI…", fontWeight = FontWeight.Bold)
+                                } else {
+                                    Text("Verify Local AI Co-Pilot", fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            if (localAiTestResult != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = (if (localAiTestResult.success) EmeraldSignal else AmberCaution).copy(alpha = 0.14f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        (if (localAiTestResult.success) EmeraldSignal else AmberCaution).copy(alpha = 0.5f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("local_ai_test_status")
+                                ) {
+                                    Text(
+                                        text = localAiTestResult.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // =============================================================
+                // SECTION 3: LIVE TEST DURATION (30s MIN TO 5m MAX)
+                // =============================================================
                 HoloPanel(
                     modifier = Modifier.fillMaxWidth(),
                     accent = CyanPulse,
@@ -216,7 +711,6 @@ fun SettingsDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        // Slider: 30s to 300s (5 minutes) in 15-second increments
                         Slider(
                             value = safeDuration.toFloat(),
                             onValueChange = { raw ->
@@ -294,7 +788,9 @@ fun SettingsDialog(
 
                 HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.6f))
 
-                // Quick Scanner Preferences
+                // =============================================================
+                // SECTION 4: SCANNER, HUD & AUDIO PREFERENCES
+                // =============================================================
                 SettingsToggleRow(
                     icon = Icons.Filled.Cameraswitch,
                     title = "Interview Camera (Rear Lens)",
@@ -314,9 +810,18 @@ fun SettingsDialog(
                 )
 
                 SettingsToggleRow(
+                    icon = Icons.Filled.Psychology,
+                    title = "Live \"AI Seeing\" & Outcome Labels",
+                    subtitle = "Shows real-time cues and probable Truth/Lie estimate while scanning",
+                    checked = showLiveFaceLabels,
+                    onCheckedChange = { onToggleLiveFaceLabels() },
+                    tag = "settings_live_labels_switch"
+                )
+
+                SettingsToggleRow(
                     icon = Icons.AutoMirrored.Filled.VolumeUp,
-                    title = "Cybernetic Sound Effects",
-                    subtitle = "Procedural scan lock, alert, and UI transition audio",
+                    title = "Themed Sound Effects (${selectedTheme.displayName})",
+                    subtitle = "Procedural scan lock, alert, and UI audio matched to your active theme",
                     checked = soundEnabled,
                     onCheckedChange = { onToggleSoundEffects() },
                     tag = "settings_sound_switch"

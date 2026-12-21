@@ -73,6 +73,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ai.LocalAiSecondOpinion
 import com.example.model.AiCueAnalysisReport
 import com.example.model.AiFeedbackRule
 import com.example.model.AiReportUiState
@@ -158,6 +159,7 @@ fun ReportScreen(
                     cloudSyncError = uiState.cloudSyncError,
                     statusMessage = uiState.investigationStatusMessage,
                     learnedRules = uiState.learnedAiRules,
+                    localCoPilotOpinion = uiState.lastLocalCoPilotOpinion,
                     isCoachingAi = uiState.isCoachingAi,
                     lastAiCoachReply = uiState.lastAiCoachReply,
                     aiCoachError = uiState.aiCoachError,
@@ -185,6 +187,7 @@ private fun ReportDetailContent(
     cloudSyncError: String?,
     statusMessage: String?,
     learnedRules: List<AiFeedbackRule>,
+    localCoPilotOpinion: LocalAiSecondOpinion?,
     isCoachingAi: Boolean,
     lastAiCoachReply: String?,
     aiCoachError: String?,
@@ -209,6 +212,33 @@ private fun ReportDetailContent(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        if (localCoPilotOpinion != null) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = EmeraldSignal.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, EmeraldSignal.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dual_ai_copilot_banner")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "DUAL-AI COLLABORATION • ${localCoPilotOpinion.sourceLabel.uppercase()} + GEMINI",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = EmeraldSignal
+                    )
+                    Text(
+                        text = "Local AI Estimate: Truth ${localCoPilotOpinion.truthLikelihoodPercent}% / Lie ${localCoPilotOpinion.lieLikelihoodPercent}% • ${localCoPilotOpinion.summary}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
         // Header + Session History Switcher
         Row(
             modifier = Modifier.fillMaxWidth(),

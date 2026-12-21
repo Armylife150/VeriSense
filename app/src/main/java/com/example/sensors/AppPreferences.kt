@@ -1,7 +1,10 @@
 package com.example.sensors
 
 import android.content.Context
+import com.example.ai.LocalAiConfig
+import com.example.ai.LocalAiMode
 import com.example.model.AiFeedbackRule
+import com.example.ui.theme.AppThemeStyle
 import com.example.viewmodel.MAX_SCAN_DURATION_SEC
 import com.example.viewmodel.MIN_SCAN_DURATION_SEC
 import org.json.JSONArray
@@ -10,11 +13,21 @@ import org.json.JSONObject
 private const val PREFS_NAME = "verisense_settings"
 private const val KEY_LIVE_SCAN_DURATION_SEC = "live_scan_duration_sec"
 private const val KEY_AI_FEEDBACK_RULES_JSON = "ai_feedback_rules_json"
+private const val KEY_APP_THEME_STYLE = "app_theme_style"
+private const val KEY_SOUND_ENABLED = "sound_effects_enabled"
+private const val KEY_SHOW_LIVE_FACE_LABELS = "show_live_face_labels"
+private const val KEY_LOCAL_AI_ENABLED = "local_ai_enabled"
+private const val KEY_LOCAL_AI_MODE = "local_ai_mode"
+private const val KEY_LOCAL_AI_ENDPOINT = "local_ai_endpoint"
+private const val KEY_LOCAL_AI_MODEL_NAME = "local_ai_model_name"
+private const val KEY_LOCAL_AI_FILE_NAME = "local_ai_file_name"
+private const val KEY_LOCAL_AI_FILE_URI = "local_ai_file_uri"
 private const val MAX_LOCAL_RULES = 25
 
 /**
- * Lightweight app-private preference store for client-only scanner settings
- * and local mirror of user-taught AI calibration lessons.
+ * Lightweight app-private preference store for client-only scanner settings,
+ * selected visual/audio theme, optional Local AI Co-Pilot config, and local
+ * mirror of user-taught AI calibration lessons.
  */
 class AppPreferences(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -27,6 +40,53 @@ class AppPreferences(context: Context) {
     fun setLiveScanDurationSec(seconds: Int) {
         val clamped = seconds.coerceIn(MIN_SCAN_DURATION_SEC, MAX_SCAN_DURATION_SEC)
         prefs.edit().putInt(KEY_LIVE_SCAN_DURATION_SEC, clamped).apply()
+    }
+
+    fun getThemeStyle(): AppThemeStyle {
+        return AppThemeStyle.fromId(prefs.getString(KEY_APP_THEME_STYLE, null))
+    }
+
+    fun setThemeStyle(style: AppThemeStyle) {
+        prefs.edit().putString(KEY_APP_THEME_STYLE, style.id).apply()
+    }
+
+    fun getSoundEnabled(): Boolean {
+        return prefs.getBoolean(KEY_SOUND_ENABLED, true)
+    }
+
+    fun setSoundEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SOUND_ENABLED, enabled).apply()
+    }
+
+    fun getShowLiveFaceLabels(): Boolean {
+        return prefs.getBoolean(KEY_SHOW_LIVE_FACE_LABELS, true)
+    }
+
+    fun setShowLiveFaceLabels(show: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_LIVE_FACE_LABELS, show).apply()
+    }
+
+    fun getLocalAiConfig(): LocalAiConfig {
+        return LocalAiConfig(
+            enabled = prefs.getBoolean(KEY_LOCAL_AI_ENABLED, false),
+            mode = LocalAiMode.fromId(prefs.getString(KEY_LOCAL_AI_MODE, null)),
+            endpointUrl = prefs.getString(KEY_LOCAL_AI_ENDPOINT, "http://127.0.0.1:11434/v1/chat/completions")
+                ?: "http://127.0.0.1:11434/v1/chat/completions",
+            modelName = prefs.getString(KEY_LOCAL_AI_MODEL_NAME, "gemma3:4b") ?: "gemma3:4b",
+            localModelFileName = prefs.getString(KEY_LOCAL_AI_FILE_NAME, "").orEmpty(),
+            localModelUri = prefs.getString(KEY_LOCAL_AI_FILE_URI, "").orEmpty()
+        )
+    }
+
+    fun setLocalAiConfig(config: LocalAiConfig) {
+        prefs.edit()
+            .putBoolean(KEY_LOCAL_AI_ENABLED, config.enabled)
+            .putString(KEY_LOCAL_AI_MODE, config.mode.id)
+            .putString(KEY_LOCAL_AI_ENDPOINT, config.endpointUrl.trim().take(300))
+            .putString(KEY_LOCAL_AI_MODEL_NAME, config.modelName.trim().take(80))
+            .putString(KEY_LOCAL_AI_FILE_NAME, config.localModelFileName.trim().take(180))
+            .putString(KEY_LOCAL_AI_FILE_URI, config.localModelUri.trim().take(400))
+            .apply()
     }
 
     fun getAiFeedbackRules(): List<AiFeedbackRule> {

@@ -13,9 +13,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -40,6 +43,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -54,6 +58,7 @@ import com.example.model.VideoImportMetadata
 import com.example.model.VideoScanPayload
 import com.example.model.VoiceBreathTelemetry
 import com.example.ui.components.formatDurationClock
+import com.example.ui.theme.ActiveVeriSenseTheme
 import com.example.viewmodel.MAX_SCAN_DURATION_SEC
 import com.example.viewmodel.MIN_SCAN_DURATION_SEC
 import com.example.viewmodel.buildLiveAiObservations
@@ -154,9 +159,15 @@ class ScreenCaptureService : Service() {
     private var windowManager: WindowManager? = null
     private var floatingRoot: View? = null
     private var hudHeaderText: TextView? = null
+    private var hudPreviewImage: ImageView? = null
+    private var hudWhoText: TextView? = null
+    private var hudTrackingText: TextView? = null
     private var hudSeeingText: TextView? = null
     private var hudOutcomeText: TextView? = null
+    private var hudTogglePreviewBtn: TextView? = null
     private var hudCardDrawable: GradientDrawable? = null
+    private var isFloatingPreviewExpanded: Boolean = true
+    private var previewSeqCounter: Long = 0L
 
     // Session configuration and accumulators
     private var sessionStartMs: Long = 0L
@@ -625,6 +636,14 @@ class ScreenCaptureService : Service() {
         var liveFacial = FacialMicroTelemetry()
         var currentObservations = listOf("Watching screen for speaker…")
         var probableOutcome = computeProbableOutcome(0, faceDetected = false, scanPhase = ScanPhase.SCANNING)
+        var trackedLeftEyeRect: Rect? = null
+        var trackedRightEyeRect: Rect? = null
+        var trackedMouthRect: Rect? = null
+        var trackedGazeZone = "Center"
+        var trackedViseme = "REST"
+        var trackedPupilDelta = 0f
+        var trackedBrow = 0f
+        var trackedLipComp = 0f
 
         synchronized(lock) {
             totalSampledFrames++
@@ -636,6 +655,8 @@ class ScreenCaptureService : Service() {
                 val rightEyeRect = videoAnalyzer.contourBounds(
                     primaryFace.getContour(FaceContour.RIGHT_EYE)?.points.orEmpty()
                 )
+                trackedLeftEyeRect = leftEyeRect
+                trackedRightEyeRect = rightEyeRect
                 val leftPupil = leftEyeRect?.let { videoAnalyzer.estimatePupilFromBitmap(frameBitmap, it) }
                 val rightPupil = rightEyeRect?.let { videoAnalyzer.estimatePupilFromBitmap(frameBitmap, it) }
                 val avgPupilRatio = listOfNotNull(leftPupil?.dilationRatio, rightPupil?.dilationRatio)
@@ -648,6 +669,7 @@ class ScreenCaptureService : Service() {
                 } else {
                     0f
                 }
+                trackedPupilDelta = pupilDeltaPct
 
                 val gazeX = listOfNotNull(leftPupil?.offsetX, rightPupil?.offsetX)
                     .takeIf { it.isNotEmpty() }?.average()?.toFloat() ?: 0f
@@ -658,10 +680,15 @@ class ScreenCaptureService : Service() {
                 if (absYaw > maxYaw) maxYaw = absYaw
 
                 val gazeZone = videoAnalyzer.classifyVideoGazeZone(gazeX, gazeY, yaw)
+                trackedGazeZone = gazeZone
                 gazeZones.add(gazeZone)
 
                 val brow = videoAnalyzer.computeBrowTension(primaryFace, leftEyeRect, rightEyeRect)
                 val lipInfo = videoAnalyzer.computeVideoLipInfo(primaryFace)
+                trackedBrow = brow
+                trackedLipComp = lipInfo.compression
+                trackedMouthRect = lipInfo.bounds
+                trackedViseme = lipInfo.viseme
                 if (brow > peakBrow) peakBrow = brow
                 if (lipInfo.compression > peakLip) peakLip = lipInfo.compression
                 if (lipInfo.asymmetry > peakAsymmetry) peakAsymmetry = lipInfo.asymmetry
@@ -782,18 +809,69 @@ class ScreenCaptureService : Service() {
             }
         }
 
+        // Render live annotated AI Vision preview showing WHO & WHAT is being tracked on screen
+        val palette = ActiveVeriSenseTheme.palette
+        val trackingAccent = when {
+            !liveEye.faceDetected -> palette.primaryArgb
+            probableOutcome.liePercent >= 66 -> palette.crimsonArgb
+            probableOutcome.liePercent >= 50 -> palette.secondaryArgb
+            probableOutcome.liePercent >= 34 -> palette.amberArgb
+            else -> palette.emeraldArgb
+        }
+        val annotatedPreview = renderAnnotatedTrackingPreview(
+            frameBitmap = frameBitmap,
+            allFaceBoxes = faces.map { it.boundingBox },
+            primaryFaceBox = primaryFace?.boundingBox,
+            leftEyeRect = trackedLeftEyeRect,
+            rightEyeRect = trackedRightEyeRect,
+            mouthRect = trackedMouthRect,
+            gazeZone = trackedGazeZone,
+            viseme = trackedViseme,
+            outcomeLabel = if (liveEye.faceDetected) {
+                "${probableOutcome.label} (T ${probableOutcome.truthPercent}% / L ${probableOutcome.liePercent}%)"
+            } else {
+                "Scanning screen…"
+            },
+            accentColor = trackingAccent,
+            secondaryColor = palette.secondaryArgb
+        )
+
         if (scaledForKey !== frameBitmap) {
             frameBitmap.recycle()
         }
 
+        val subjectLabel = when {
+            primaryFace == null -> "No face locked — play YouTube or News"
+            faces.size == 1 -> "Speaker #1 Locked (1 face on screen)"
+            else -> "Primary Speaker Locked (${faces.size} faces visible)"
+        }
+        val targetsSummary = if (primaryFace != null) {
+            buildList {
+                add(String.format(Locale.US, "Pupils %+.0f%%", trackedPupilDelta))
+                add("Gaze $trackedGazeZone")
+                if (trackedMouthRect != null) add("Lips $trackedViseme")
+                if (trackedBrow >= 0.45f) add("Brow AU4")
+                if (trackedLipComp >= 0.45f) add("Lip Press AU24")
+                if (voice.isVoiceDetected) add(String.format(Locale.US, "Voice %.0fHz", voice.pitchHz))
+            }.joinToString(" • ")
+        } else {
+            "Scanning video frame for face, pupils & lips ($audioSourceLabel)"
+        }
+
         val elapsedSec = ((System.currentTimeMillis() - sessionStartMs) / 1000L).toInt()
             .coerceIn(0, targetDurationSec)
+        previewSeqCounter++
+        ScreenCaptureStateHolder.updateTrackingPreview(annotatedPreview)
         ScreenCaptureStateHolder.updateState { prev ->
             prev.copy(
                 isActive = true,
                 elapsedSec = elapsedSec,
                 faceDetected = liveEye.faceDetected,
+                faceCountOnScreen = faces.size,
+                trackedSubjectLabel = subjectLabel,
+                trackedTargetsSummary = targetsSummary,
                 framesAnalyzed = totalSampledFrames,
+                previewFrameSeq = previewSeqCounter,
                 liveObservations = currentObservations,
                 probableOutcomeLabel = if (liveEye.faceDetected) probableOutcome.label else prev.probableOutcomeLabel,
                 probableTruthPercent = if (liveEye.faceDetected) probableOutcome.truthPercent else prev.probableTruthPercent,
@@ -801,7 +879,7 @@ class ScreenCaptureService : Service() {
                 audioSourceLabel = audioSourceLabel
             )
         }
-        updateLiveNotificationAndHud(ScreenCaptureStateHolder.liveState.value)
+        updateLiveNotificationAndHud(ScreenCaptureStateHolder.liveState.value, annotatedPreview)
     }
 
     private fun computeScreenStressIndex(
@@ -1078,7 +1156,10 @@ class ScreenCaptureService : Service() {
             .build()
     }
 
-    private fun updateLiveNotificationAndHud(state: ScreenCaptureLiveState) {
+    private fun updateLiveNotificationAndHud(
+        state: ScreenCaptureLiveState,
+        previewBitmap: Bitmap? = ScreenCaptureStateHolder.liveTrackingPreview.value
+    ) {
         if (!state.isActive || isStopping.get()) return
         val nm = getSystemService(NotificationManager::class.java)
         try {
@@ -1098,20 +1179,30 @@ class ScreenCaptureService : Service() {
 
         mainHandler.post {
             if (floatingRoot == null) return@post
+            val palette = ActiveVeriSenseTheme.palette
             val accentColor = when {
-                !state.faceDetected -> Color.parseColor("#00E5FF")
-                state.probableLiePercent >= 66 -> Color.parseColor("#FF4D6D")
-                state.probableLiePercent >= 50 -> Color.parseColor("#FF2E93")
-                state.probableLiePercent >= 34 -> Color.parseColor("#FFB300")
-                else -> Color.parseColor("#00E676")
+                !state.faceDetected -> palette.primaryArgb
+                state.probableLiePercent >= 66 -> palette.crimsonArgb
+                state.probableLiePercent >= 50 -> palette.secondaryArgb
+                state.probableLiePercent >= 34 -> palette.amberArgb
+                else -> palette.emeraldArgb
             }
+            hudCardDrawable?.setColor((palette.voidBgArgb and 0x00FFFFFF) or (0xEA shl 24))
             hudCardDrawable?.setStroke(dpToPx(1.5f), accentColor)
+            hudHeaderText?.setTextColor(palette.primaryArgb)
+            hudWhoText?.setTextColor(palette.primaryArgb)
+            hudTogglePreviewBtn?.setTextColor(palette.primaryArgb)
             hudHeaderText?.text = String.format(
                 Locale.US,
                 "VERISENSE LIVE • %s / %s",
                 formatDurationClock(state.elapsedSec),
                 formatDurationClock(state.targetDurationSec)
             )
+            if (previewBitmap != null && !previewBitmap.isRecycled) {
+                hudPreviewImage?.setImageBitmap(previewBitmap)
+            }
+            hudWhoText?.text = "WHO: ${state.trackedSubjectLabel}"
+            hudTrackingText?.text = "TRACKING: ${state.trackedTargetsSummary}"
             hudSeeingText?.text = "AI SEEING: " + state.liveObservations.take(2).joinToString(" • ")
                 .ifBlank { "Scanning screen…" }
             hudOutcomeText?.setTextColor(accentColor)
@@ -1128,6 +1219,7 @@ class ScreenCaptureService : Service() {
         return try {
             val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
             windowManager = wm
+            val palette = ActiveVeriSenseTheme.palette
 
             val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -1137,44 +1229,64 @@ class ScreenCaptureService : Service() {
             }
 
             val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
+                dpToPx(256f),
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 overlayType,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = dpToPx(14f)
-                y = dpToPx(64f)
+                x = dpToPx(12f)
+                y = dpToPx(56f)
             }
 
+            val bgColor = (palette.voidBgArgb and 0x00FFFFFF) or (0xEA shl 24)
             val bg = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dpToPx(14f).toFloat()
-                setColor(Color.parseColor("#E809101D"))
-                setStroke(dpToPx(1.5f), Color.parseColor("#00E5FF"))
+                setColor(bgColor)
+                setStroke(dpToPx(1.5f), palette.primaryArgb)
             }
             hudCardDrawable = bg
 
             val root = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = bg
-                setPadding(dpToPx(12f), dpToPx(8f), dpToPx(12f), dpToPx(8f))
+                setPadding(dpToPx(10f), dpToPx(6f), dpToPx(10f), dpToPx(8f))
             }
 
-            // Top row: header + dismiss
+            // Top row: live header + toggle preview window + dismiss (both >= 48dp touch targets)
             val topRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
             val headerTv = TextView(this).apply {
                 text = "VERISENSE LIVE • 00:00"
-                setTextColor(Color.parseColor("#00E5FF"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTextColor(palette.primaryArgb)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                 paint.isFakeBoldText = true
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             hudHeaderText = headerTv
+
+            val toggleViewBtn = TextView(this).apply {
+                text = "MINI"
+                contentDescription = "Toggle live AI tracking preview window"
+                setTextColor(palette.primaryArgb)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                paint.isFakeBoldText = true
+                gravity = Gravity.CENTER
+                minWidth = dpToPx(48f)
+                minHeight = dpToPx(48f)
+                setOnClickListener {
+                    isFloatingPreviewExpanded = !isFloatingPreviewExpanded
+                    hudPreviewImage?.visibility = if (isFloatingPreviewExpanded) View.VISIBLE else View.GONE
+                    hudWhoText?.visibility = if (isFloatingPreviewExpanded) View.VISIBLE else View.GONE
+                    hudTrackingText?.visibility = if (isFloatingPreviewExpanded) View.VISIBLE else View.GONE
+                    text = if (isFloatingPreviewExpanded) "MINI" else "VIEW"
+                }
+            }
+            hudTogglePreviewBtn = toggleViewBtn
 
             val closeBtn = TextView(this).apply {
                 text = "✕"
@@ -1187,20 +1299,60 @@ class ScreenCaptureService : Service() {
                 setOnClickListener { finishSession(publishForAnalysis = false) }
             }
             topRow.addView(headerTv)
+            topRow.addView(toggleViewBtn)
             topRow.addView(closeBtn)
+
+            // Live annotated AI Vision tracking preview window (WHO & WHAT AI sees)
+            val previewFrameBg = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpToPx(8f).toFloat()
+                setColor(Color.parseColor("#FF050810"))
+                setStroke(dpToPx(1f), palette.primaryArgb)
+            }
+            val previewIv = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = previewFrameBg
+                clipToOutline = true
+                contentDescription = "Live preview of who and what AI is tracking"
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dpToPx(132f)
+                ).apply {
+                    bottomMargin = dpToPx(6f)
+                }
+            }
+            hudPreviewImage = previewIv
+
+            val whoTv = TextView(this).apply {
+                text = "WHO: Scanning screen for speaker…"
+                setTextColor(palette.primaryArgb)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                paint.isFakeBoldText = true
+                maxLines = 1
+            }
+            hudWhoText = whoTv
+
+            val trackingTv = TextView(this).apply {
+                text = "TRACKING: Eyes • Pupils • Lips • Voice"
+                setTextColor(Color.parseColor("#CBD5E1"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                maxLines = 2
+                setPadding(0, dpToPx(2f), 0, dpToPx(2f))
+            }
+            hudTrackingText = trackingTv
 
             val seeingTv = TextView(this).apply {
                 text = "AI SEEING: Watching screen…"
                 setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                 maxLines = 2
             }
             hudSeeingText = seeingTv
 
             val outcomeTv = TextView(this).apply {
                 text = "PLAY YOUTUBE OR NEWS VIDEO…"
-                setTextColor(Color.parseColor("#00E676"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(palette.emeraldArgb)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 paint.isFakeBoldText = true
                 setPadding(0, dpToPx(3f), 0, dpToPx(6f))
             }
@@ -1209,12 +1361,12 @@ class ScreenCaptureService : Service() {
             val analyzeBtnBg = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dpToPx(10f).toFloat()
-                setColor(Color.parseColor("#00E5FF"))
+                setColor(palette.primaryArgb)
             }
             val analyzeBtn = TextView(this).apply {
                 text = "STOP & ANALYZE"
                 contentDescription = "Stop watching screen and run full AI deception analysis"
-                setTextColor(Color.parseColor("#050914"))
+                setTextColor(palette.voidBgArgb)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 paint.isFakeBoldText = true
                 gravity = Gravity.CENTER
@@ -1225,11 +1377,14 @@ class ScreenCaptureService : Service() {
             }
 
             root.addView(topRow)
+            root.addView(previewIv)
+            root.addView(whoTv)
+            root.addView(trackingTv)
             root.addView(seeingTv)
             root.addView(outcomeTv)
             root.addView(analyzeBtn)
 
-            // Smooth drag gesture so user can move the floating HUD away from video captions/controls
+            // Smooth drag gesture so user can move the floating tracking window away from video controls
             var startX = 0
             var startY = 0
             var touchX = 0f
@@ -1258,6 +1413,7 @@ class ScreenCaptureService : Service() {
 
             wm.addView(root, params)
             floatingRoot = root
+            isFloatingPreviewExpanded = true
             true
         } catch (e: Exception) {
             Log.w(TAG, "Unable to attach floating HUD overlay; falling back to notification HUD", e)
@@ -1269,8 +1425,12 @@ class ScreenCaptureService : Service() {
         val view = floatingRoot ?: return
         floatingRoot = null
         hudHeaderText = null
+        hudPreviewImage = null
+        hudWhoText = null
+        hudTrackingText = null
         hudSeeingText = null
         hudOutcomeText = null
+        hudTogglePreviewBtn = null
         hudCardDrawable = null
         mainHandler.post {
             try {
@@ -1287,4 +1447,159 @@ class ScreenCaptureService : Service() {
             resources.displayMetrics
         ).toInt()
     }
+}
+
+/**
+ * Renders a crisp 320x192 annotated AI Vision tracking preview bitmap showing
+ * WHO (subject face lock box + secondary face markers) and WHAT (eye/pupil targets,
+ * lip-reading mouth box, gaze & live verdict HUD) the AI is actively tracking.
+ */
+internal fun renderAnnotatedTrackingPreview(
+    frameBitmap: Bitmap,
+    allFaceBoxes: List<Rect>,
+    primaryFaceBox: Rect?,
+    leftEyeRect: Rect?,
+    rightEyeRect: Rect?,
+    mouthRect: Rect?,
+    gazeZone: String,
+    viseme: String,
+    outcomeLabel: String,
+    accentColor: Int,
+    secondaryColor: Int
+): Bitmap {
+    val outW = 320
+    val outH = 192
+    val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(out)
+    canvas.drawColor(Color.parseColor("#FF050810"))
+
+    val srcW = frameBitmap.width.coerceAtLeast(1)
+    val srcH = frameBitmap.height.coerceAtLeast(1)
+
+    // Smartly zoom around the locked subject while keeping surrounding context visible
+    val srcCrop = if (primaryFaceBox != null && primaryFaceBox.width() > 8 && primaryFaceBox.height() > 8) {
+        val cx = primaryFaceBox.exactCenterX()
+        val cy = primaryFaceBox.exactCenterY()
+        val targetAspect = outW.toFloat() / outH.toFloat()
+        var cropH = (primaryFaceBox.height() * 2.25f).coerceAtLeast(srcH * 0.28f).coerceAtMost(srcH.toFloat())
+        var cropW = cropH * targetAspect
+        if (cropW > srcW.toFloat()) {
+            cropW = srcW.toFloat()
+            cropH = (cropW / targetAspect).coerceAtMost(srcH.toFloat())
+        }
+        val left = (cx - cropW / 2f).coerceIn(0f, (srcW - cropW).coerceAtLeast(0f))
+        val top = (cy - cropH / 2f).coerceIn(0f, (srcH - cropH).coerceAtLeast(0f))
+        Rect(
+            left.toInt().coerceIn(0, srcW - 1),
+            top.toInt().coerceIn(0, srcH - 1),
+            (left + cropW).toInt().coerceIn(1, srcW),
+            (top + cropH).toInt().coerceIn(1, srcH)
+        )
+    } else {
+        // Full width center-crop matching preview aspect ratio when scanning for a face
+        val targetAspect = outW.toFloat() / outH.toFloat()
+        val cropW = srcW
+        val cropH = (srcW / targetAspect).toInt().coerceIn(1, srcH)
+        val top = ((srcH - cropH) / 2).coerceAtLeast(0)
+        Rect(0, top, cropW, (top + cropH).coerceAtMost(srcH))
+    }
+
+    val dstRect = Rect(0, 0, outW, outH)
+    canvas.drawBitmap(frameBitmap, srcCrop, dstRect, Paint(Paint.FILTER_BITMAP_FLAG))
+
+    val scaleX = outW.toFloat() / srcCrop.width().coerceAtLeast(1).toFloat()
+    val scaleY = outH.toFloat() / srcCrop.height().coerceAtLeast(1).toFloat()
+
+    fun mapRect(r: Rect): RectF {
+        return RectF(
+            (r.left - srcCrop.left) * scaleX,
+            (r.top - srcCrop.top) * scaleY,
+            (r.right - srcCrop.left) * scaleX,
+            (r.bottom - srcCrop.top) * scaleY
+        )
+    }
+
+    // Secondary faces on screen (dashed/dimmed indicator)
+    val otherPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        color = Color.argb(170, 255, 200, 60)
+    }
+    allFaceBoxes.forEach { box ->
+        if (box != primaryFaceBox) {
+            val mapped = mapRect(box)
+            canvas.drawRect(mapped, otherPaint)
+        }
+    }
+
+    // Primary tracked face corner brackets + eyes + mouth tracking overlays
+    if (primaryFaceBox != null) {
+        val faceMapped = mapRect(primaryFaceBox)
+        val bracketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+            color = accentColor
+        }
+        val corner = (min(faceMapped.width(), faceMapped.height()) * 0.22f).coerceIn(10f, 26f)
+        // Top-left
+        canvas.drawLine(faceMapped.left, faceMapped.top, faceMapped.left + corner, faceMapped.top, bracketPaint)
+        canvas.drawLine(faceMapped.left, faceMapped.top, faceMapped.left, faceMapped.top + corner, bracketPaint)
+        // Top-right
+        canvas.drawLine(faceMapped.right, faceMapped.top, faceMapped.right - corner, faceMapped.top, bracketPaint)
+        canvas.drawLine(faceMapped.right, faceMapped.top, faceMapped.right, faceMapped.top + corner, bracketPaint)
+        // Bottom-left
+        canvas.drawLine(faceMapped.left, faceMapped.bottom, faceMapped.left + corner, faceMapped.bottom, bracketPaint)
+        canvas.drawLine(faceMapped.left, faceMapped.bottom, faceMapped.left, faceMapped.bottom - corner, bracketPaint)
+        // Bottom-right
+        canvas.drawLine(faceMapped.right, faceMapped.bottom, faceMapped.right - corner, faceMapped.bottom, bracketPaint)
+        canvas.drawLine(faceMapped.right, faceMapped.bottom, faceMapped.right, faceMapped.bottom - corner, bracketPaint)
+
+        // Eye & pupil target crosshairs
+        val eyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+            color = Color.CYAN
+        }
+        val pupilDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = accentColor
+        }
+        listOfNotNull(leftEyeRect, rightEyeRect).forEach { eyeR ->
+            val m = mapRect(eyeR)
+            canvas.drawRect(m, eyePaint)
+            canvas.drawCircle(m.centerX(), m.centerY(), 2.8f, pupilDotPaint)
+        }
+
+        // Lip-reading mouth tracking target
+        if (mouthRect != null) {
+            val m = mapRect(mouthRect)
+            val mouthPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+                color = secondaryColor
+            }
+            canvas.drawRoundRect(m, 4f, 4f, mouthPaint)
+        }
+    }
+
+    // Bottom translucent HUD telemetry bar baked cleanly into the preview frame
+    val barBg = Paint().apply {
+        color = Color.argb(185, 6, 8, 16)
+        style = Paint.Style.FILL
+    }
+    canvas.drawRect(0f, outH - 26f, outW.toFloat(), outH.toFloat(), barBg)
+
+    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 11.5f
+        isFakeBoldText = true
+    }
+    val footer = if (primaryFaceBox != null) {
+        "GAZE:$gazeZone • LIPS:$viseme • $outcomeLabel"
+    } else {
+        "AI VISION SCANNING SCREEN • $outcomeLabel"
+    }
+    canvas.drawText(footer.take(46), 8f, outH - 9f, textPaint)
+
+    return out
 }
