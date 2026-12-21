@@ -779,13 +779,13 @@ class VideoFileAnalyzer {
         }
     }
 
-    private data class VideoPupilSample(
+    internal data class VideoPupilSample(
         val dilationRatio: Float,
         val offsetX: Float,
         val offsetY: Float
     )
 
-    private fun estimatePupilFromBitmap(bitmap: Bitmap, eyeRect: Rect): VideoPupilSample? {
+    internal fun estimatePupilFromBitmap(bitmap: Bitmap, eyeRect: Rect): VideoPupilSample? {
         val left = (eyeRect.left + eyeRect.width() * 0.14f).toInt().coerceIn(0, bitmap.width - 1)
         val right = (eyeRect.right - eyeRect.width() * 0.14f).toInt().coerceIn(left + 1, bitmap.width)
         val top = (eyeRect.top + eyeRect.height() * 0.10f).toInt().coerceIn(0, bitmap.height - 1)
@@ -839,7 +839,7 @@ class VideoFileAnalyzer {
         return VideoPupilSample(normalizedRatio, offsetX, offsetY)
     }
 
-    private fun computeBrowTension(face: Face, leftEye: Rect?, rightEye: Rect?): Float {
+    internal fun computeBrowTension(face: Face, leftEye: Rect?, rightEye: Rect?): Float {
         val leftBrow = face.getContour(FaceContour.LEFT_EYEBROW_TOP)?.points.orEmpty()
         val rightBrow = face.getContour(FaceContour.RIGHT_EYEBROW_TOP)?.points.orEmpty()
         if (leftBrow.isEmpty() || rightBrow.isEmpty() || leftEye == null || rightEye == null) return 0.2f
@@ -854,7 +854,7 @@ class VideoFileAnalyzer {
         return (gapTension * 0.75f + asymmetry * 0.25f).coerceIn(0f, 1f)
     }
 
-    private data class VideoLipInfo(
+    internal data class VideoLipInfo(
         val compression: Float,
         val aperture: Float,
         val asymmetry: Float,
@@ -862,7 +862,7 @@ class VideoFileAnalyzer {
         val bounds: Rect?
     )
 
-    private fun computeVideoLipInfo(face: Face): VideoLipInfo {
+    internal fun computeVideoLipInfo(face: Face): VideoLipInfo {
         val upper = face.getContour(FaceContour.UPPER_LIP_TOP)?.points.orEmpty()
         val lower = face.getContour(FaceContour.LOWER_LIP_BOTTOM)?.points.orEmpty()
         val upperIn = face.getContour(FaceContour.UPPER_LIP_BOTTOM)?.points.orEmpty()
@@ -900,7 +900,7 @@ class VideoFileAnalyzer {
         return VideoLipInfo(compression, aperture, asymmetry, viseme, bounds)
     }
 
-    private fun contourBounds(points: List<android.graphics.PointF>): Rect? {
+    internal fun contourBounds(points: List<android.graphics.PointF>): Rect? {
         if (points.isEmpty()) return null
         return Rect(
             points.minOf { it.x }.toInt(),
@@ -910,7 +910,7 @@ class VideoFileAnalyzer {
         )
     }
 
-    private fun cropPaddedBitmap(source: Bitmap, rect: Rect, padFraction: Float): Bitmap? {
+    internal fun cropPaddedBitmap(source: Bitmap, rect: Rect, padFraction: Float): Bitmap? {
         val px = (rect.width() * padFraction).toInt()
         val py = (rect.height() * padFraction).toInt()
         val l = (rect.left - px).coerceIn(0, source.width - 1)
@@ -923,7 +923,7 @@ class VideoFileAnalyzer {
         return Bitmap.createBitmap(source, l, t, w, h)
     }
 
-    private fun scaleBitmapMaxSide(source: Bitmap, maxSide: Int): Bitmap {
+    internal fun scaleBitmapMaxSide(source: Bitmap, maxSide: Int): Bitmap {
         val longest = max(source.width, source.height)
         if (longest <= maxSide) return source
         val scale = maxSide.toFloat() / longest.toFloat()

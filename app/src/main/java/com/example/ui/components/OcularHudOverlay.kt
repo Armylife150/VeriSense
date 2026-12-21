@@ -6,11 +6,32 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -23,9 +44,15 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.model.EyeTelemetry
 import com.example.model.FaceTraceContours
+import com.example.model.LiveTelemetryState
 import com.example.model.NormalizedPoint
 import com.example.model.NormalizedRect
 import com.example.model.ScanPhase
@@ -36,6 +63,7 @@ import com.example.ui.theme.CyanPulse
 import com.example.ui.theme.EmeraldSignal
 import com.example.ui.theme.ObsidianVoid
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun OcularHudOverlay(
@@ -681,4 +709,198 @@ private fun DrawScope.drawGazeCompass(
     drawLine(color = accent.copy(alpha = 0.8f), start = center, end = dotOffset, strokeWidth = 2.2f)
     drawCircle(color = accent.copy(alpha = 0.35f), radius = 8f, center = dotOffset)
     drawCircle(color = accent, radius = 4.2f, center = dotOffset)
+}
+
+@Composable
+fun LiveFaceDiagnosisOverlay(
+    telemetry: LiveTelemetryState,
+    scanPhase: ScanPhase,
+    isFullScreen: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val eye = telemetry.eye
+    if (!eye.faceDetected) return
+
+    val observations = telemetry.liveObservations.ifEmpty { listOf("Steady Gaze", "Calm Baseline") }
+    val outcomeAccent = when {
+        scanPhase == ScanPhase.CALIBRATING -> AmberCaution
+        telemetry.probableLiePercent >= 66 -> CrimsonAlert
+        telemetry.probableLiePercent >= 50 -> CyberMagenta
+        telemetry.probableLiePercent >= 34 -> AmberCaution
+        else -> EmeraldSignal
+    }
+    val observationAccent = when {
+        observations.any {
+            it.contains("Dilation", ignoreCase = true) ||
+                it.contains("Averted", ignoreCase = true) ||
+                it.contains("Lip Press", ignoreCase = true) ||
+                it.contains("Brow Furrow", ignoreCase = true) ||
+                it.contains("Asymmetric", ignoreCase = true) ||
+                it.contains("Pitch", ignoreCase = true) ||
+                it.contains("Tremor", ignoreCase = true)
+        } -> AmberCaution
+        else -> CyanPulse
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val widthPx = with(density) { maxWidth.toPx() }
+        val heightPx = with(density) { maxHeight.toPx() }
+        val topSafePx = with(density) { (if (isFullScreen) 96.dp else 46.dp).toPx() }
+        val bottomSafePx = with(density) { (if (isFullScreen) 232.dp else 118.dp).toPx() }
+        val sidePadPx = with(density) { 12.dp.toPx() }
+
+        // Anchor "AI SEEING" label cleanly above (or near) the tracked face bounding box
+        val faceBox = eye.faceBox
+        val labelOffsetPx = if (faceBox != null && widthPx > 0f && heightPx > 0f) {
+            val projection = computeFillCenterProjection(
+                frameWidth = eye.frameWidth,
+                frameHeight = eye.frameHeight,
+                canvasW = widthPx,
+                canvasH = heightPx
+            )
+            val faceTopLeft = projection.mapPoint(faceBox.left, faceBox.top)
+            val estLabelW = with(density) { 210.dp.toPx() }
+            val estLabelH = with(density) { 44.dp.toPx() }
+            val clampedX = faceTopLeft.x.coerceIn(
+                sidePadPx,
+                (widthPx - estLabelW - sidePadPx).coerceAtLeast(sidePadPx)
+            )
+            val preferredY = faceTopLeft.y - estLabelH - with(density) { 6.dp.toPx() }
+            val clampedY = preferredY.coerceIn(
+                topSafePx,
+                (heightPx - bottomSafePx - estLabelH).coerceAtLeast(topSafePx)
+            )
+            IntOffset(clampedX.roundToInt(), clampedY.roundToInt())
+        } else {
+            IntOffset(sidePadPx.roundToInt(), topSafePx.roundToInt())
+        }
+
+        // 1. Face-tracked "AI SEEING" observation callout pill
+        Surface(
+            modifier = Modifier
+                .offset { labelOffsetPx }
+                .widthIn(max = 260.dp)
+                .testTag("live_ai_seeing_label"),
+            shape = RoundedCornerShape(10.dp),
+            color = ObsidianVoid.copy(alpha = 0.84f),
+            border = BorderStroke(1.dp, observationAccent.copy(alpha = 0.72f))
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(observationAccent)
+                    )
+                    Text(
+                        text = "AI SEEING",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = observationAccent,
+                        maxLines = 1
+                    )
+                }
+                Text(
+                    text = observations.take(3).joinToString(" • "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // 2. Live "PROBABLE OUTCOME" pre-verdict HUD pill (visible while scanning before finishing)
+        val outcomeBottomPad = if (isFullScreen) 186.dp else 56.dp
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 12.dp)
+                .padding(bottom = outcomeBottomPad)
+                .fillMaxWidth()
+                .widthIn(max = 460.dp)
+                .testTag("live_probable_outcome_badge"),
+            shape = RoundedCornerShape(12.dp),
+            color = ObsidianVoid.copy(alpha = 0.86f),
+            border = BorderStroke(
+                width = if (scanPhase == ScanPhase.SCANNING) 1.4.dp else 1.dp,
+                color = outcomeAccent.copy(alpha = 0.78f)
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(outcomeAccent)
+                        )
+                        Text(
+                            text = if (scanPhase == ScanPhase.SCANNING) {
+                                "PROBABLE OUTCOME: ${telemetry.probableOutcomeLabel.uppercase()}"
+                            } else {
+                                "LIVE ESTIMATE: ${telemetry.probableOutcomeLabel.uppercase()}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = outcomeAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = "T ${telemetry.probableTruthPercent}% / L ${telemetry.probableLiePercent}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1
+                    )
+                }
+
+                // Dual-color Truth vs Lie split bar
+                val truthWeight = telemetry.probableTruthPercent.coerceIn(5, 95) / 100f
+                val lieWeight = (1f - truthWeight).coerceAtLeast(0.05f)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.12f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(truthWeight)
+                            .fillMaxHeight()
+                            .background(EmeraldSignal)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(lieWeight)
+                            .fillMaxHeight()
+                            .background(CrimsonAlert)
+                    )
+                }
+            }
+        }
+    }
 }

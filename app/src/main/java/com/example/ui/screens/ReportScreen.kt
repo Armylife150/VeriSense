@@ -74,10 +74,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AiCueAnalysisReport
+import com.example.model.AiFeedbackRule
 import com.example.model.AiReportUiState
 import com.example.model.FactualEstimateItem
 import com.example.model.InvestigationStatus
 import com.example.model.ModalityBreakdown
+import com.example.ui.components.AiCoachFeedbackCard
 import com.example.ui.components.DetailedInvestigationLogCard
 import com.example.ui.components.EvidenceMediaSection
 import com.example.ui.components.FuturisticBackdrop
@@ -108,6 +110,8 @@ fun ReportScreen(
     onOpenInvestigations: () -> Unit,
     onDismissStatusMessage: () -> Unit,
     onNavigateToScanner: () -> Unit,
+    onSubmitAiCorrection: (report: AiCueAnalysisReport?, correctionText: String) -> Unit = { _, _ -> },
+    onDeleteLearnedRule: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     FuturisticBackdrop(
@@ -121,6 +125,12 @@ fun ReportScreen(
             is AiReportUiState.Idle -> {
                 EmptyReportView(
                     cloudSyncError = uiState.cloudSyncError,
+                    learnedRules = uiState.learnedAiRules,
+                    isCoachingAi = uiState.isCoachingAi,
+                    lastAiCoachReply = uiState.lastAiCoachReply,
+                    aiCoachError = uiState.aiCoachError,
+                    onSubmitAiCorrection = { text -> onSubmitAiCorrection(null, text) },
+                    onDeleteLearnedRule = onDeleteLearnedRule,
                     onNavigateToScanner = onNavigateToScanner
                 )
             }
@@ -147,11 +157,17 @@ fun ReportScreen(
                     selectedReportId = uiState.selectedReportId,
                     cloudSyncError = uiState.cloudSyncError,
                     statusMessage = uiState.investigationStatusMessage,
+                    learnedRules = uiState.learnedAiRules,
+                    isCoachingAi = uiState.isCoachingAi,
+                    lastAiCoachReply = uiState.lastAiCoachReply,
+                    aiCoachError = uiState.aiCoachError,
                     onSelectReport = onSelectReport,
                     onDeleteReport = onDeleteReport,
                     onSaveInvestigation = onSaveInvestigation,
                     onOpenInvestigations = onOpenInvestigations,
                     onDismissStatusMessage = onDismissStatusMessage,
+                    onSubmitAiCorrection = { text -> onSubmitAiCorrection(reportState.report, text) },
+                    onDeleteLearnedRule = onDeleteLearnedRule,
                     onNewScan = onNavigateToScanner
                 )
             }
@@ -168,11 +184,17 @@ private fun ReportDetailContent(
     selectedReportId: String?,
     cloudSyncError: String?,
     statusMessage: String?,
+    learnedRules: List<AiFeedbackRule>,
+    isCoachingAi: Boolean,
+    lastAiCoachReply: String?,
+    aiCoachError: String?,
     onSelectReport: (String) -> Unit,
     onDeleteReport: (String) -> Unit,
     onSaveInvestigation: (report: AiCueAnalysisReport, title: String, subjectName: String, notes: String, status: InvestigationStatus) -> Unit,
     onOpenInvestigations: () -> Unit,
     onDismissStatusMessage: () -> Unit,
+    onSubmitAiCorrection: (String) -> Unit,
+    onDeleteLearnedRule: (String) -> Unit,
     onNewScan: () -> Unit
 ) {
     val scrollState = rememberScrollState()
@@ -571,6 +593,16 @@ private fun ReportDetailContent(
             }
         }
 
+        // Interactive AI Coaching & Persistent Mistake Memory Card
+        AiCoachFeedbackCard(
+            learnedRules = learnedRules,
+            isCoachingAi = isCoachingAi,
+            lastAiReply = lastAiCoachReply,
+            coachError = aiCoachError,
+            onSubmitCorrection = onSubmitAiCorrection,
+            onDeleteRule = onDeleteLearnedRule
+        )
+
         // Scientific Disclaimer Footer
         Surface(
             shape = RoundedCornerShape(14.dp),
@@ -887,18 +919,25 @@ private fun ErrorReportView(
 @Composable
 private fun EmptyReportView(
     cloudSyncError: String?,
+    learnedRules: List<AiFeedbackRule>,
+    isCoachingAi: Boolean,
+    lastAiCoachReply: String?,
+    aiCoachError: String?,
+    onSubmitAiCorrection: (String) -> Unit,
+    onDeleteLearnedRule: (String) -> Unit,
     onNavigateToScanner: () -> Unit
 ) {
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center
+            .widthIn(max = 560.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         HoloPanel(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 500.dp),
+            modifier = Modifier.fillMaxWidth(),
             accent = CyanPulse,
             contentPadding = 20.dp
         ) {
@@ -960,5 +999,14 @@ private fun EmptyReportView(
                 }
             }
         }
+
+        AiCoachFeedbackCard(
+            learnedRules = learnedRules,
+            isCoachingAi = isCoachingAi,
+            lastAiReply = lastAiCoachReply,
+            coachError = aiCoachError,
+            onSubmitCorrection = onSubmitAiCorrection,
+            onDeleteRule = onDeleteLearnedRule
+        )
     }
 }

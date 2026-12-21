@@ -49,4 +49,17 @@
     <string name="open_dossier_audio_log">Replay Audio &amp; Read Q&amp;A Log</string>
     <string name="open_dossier_log_only">Read Detailed Q&amp;A Log</string>
     <string name="back_to_investigations">Back to Saved Investigations</string>
+    <string name="settings_title">Scanner Settings</string>
+    <string name="settings_open">Open scanner settings</string>
+    <string name="settings_close">Close settings</string>
+    <string name="settings_done">Done</string>
+    <string name="settings_live_duration_label">Live Test Duration</string>
+    <string name="settings_live_duration_help">Runs a minimum of 30 seconds for accurate ocular, lip-reading, and voice analysis. Adjust up to 5 minutes.</string>
+    <string name="screen_watch_title">Watch On-Screen Video</string>
+    <string name="screen_watch_subtitle">Test YouTube, news broadcasts, or any video playing on your screen. VeriSense reads facial micro-cues, lips, and playback audio live—then generates a full Truth vs. Lie report.</string>
+    <string name="screen_watch_start_cta">Watch YouTube / News on Screen</string>
+    <string name="screen_watch_stop_analyze">Stop &amp; Analyze</string>
+    <string name="screen_watch_floating_hud_title">Floating Live Verdict Pill</string>
+    <string name="screen_watch_floating_hud_enabled">Enabled • Live cues &amp; probable verdict float over YouTube or News</string>
+    <string name="screen_watch_floating_hud_optional">Optional • Allow display over other apps to see live cues while watching</string>
 </resources>

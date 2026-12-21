@@ -22,7 +22,7 @@ import kotlinx.coroutines.launch
 private const val TAG = "VoiceBreathAnalyzer"
 private const val SAMPLE_RATE = 16_000
 private const val FRAME_SIZE = 1024 // ~64ms per analysis window
-private const val MAX_RECORD_SECONDS = 10
+private const val MAX_RECORD_SECONDS = 300
 private const val MAX_PCM_BYTES = SAMPLE_RATE * 2 * MAX_RECORD_SECONDS
 
 class VoiceBreathAnalyzer(

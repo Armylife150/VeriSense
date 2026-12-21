@@ -118,6 +118,10 @@ data class LiveTelemetryState(
     val voice: VoiceBreathTelemetry = VoiceBreathTelemetry(),
     val combinedBreathBpm: Float = 0f,
     val compositeStressIndex: Int = 0,
+    val liveObservations: List<String> = emptyList(),
+    val probableOutcomeLabel: String = "Awaiting Face Lock",
+    val probableTruthPercent: Int = 50,
+    val probableLiePercent: Int = 50,
     val series: List<TelemetrySeriesPoint> = List(60) { TelemetrySeriesPoint(0f, 0f, 0f) }
 )
 
@@ -309,4 +313,15 @@ data class SavedInvestigation(
     val keyCues: List<String> = emptyList(),
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+data class AiFeedbackRule(
+    val id: String,
+    val reportId: String = "",
+    val originalVerdict: String = "",
+    val userCorrection: String,
+    val learnedLesson: String,
+    val aiAcknowledgement: String = "",
+    val category: String = "General",
+    val createdAtMs: Long = System.currentTimeMillis()
 )

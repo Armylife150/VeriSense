@@ -499,3 +499,68 @@ test("Detailed AI log and evidence media fields enforce strict schema and reject
     )
   );
 });
+
+function validAiMemoryPayload(uid, overrides = {}) {
+  return {
+    userId: uid,
+    reportId: "rep_001",
+    originalVerdict: "Elevated Stress Cues",
+    userCorrection: "Looking up while thinking is normal for this person, not lying.",
+    learnedLesson: "Do not treat brief upward recall gaze alone as deception unless paired with lip press AU24 or vocal pitch spike.",
+    aiAcknowledgement: "Got it — I over-weighted upward recall gaze on its own. I've stored this rule and will require multi-channel convergence before flagging gaze shifts.",
+    category: "Eye / Gaze",
+    createdAt: new Date(Date.now() - 1000),
+    ...overrides,
+  };
+}
+
+test("AI memory rules enforce auth, owner isolation, bounded list, immutability, and strict validation", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  const aliceCol = aliceDb.collection("users").doc(ALICE_UID).collection("aiMemory");
+  const ref = aliceCol.doc("rule_001");
+
+  // Owner create, get, bounded list, delete succeed
+  await assertSucceeds(ref.set(validAiMemoryPayload(ALICE_UID)));
+  await assertSucceeds(ref.get());
+  await assertSucceeds(aliceCol.orderBy("createdAt", "desc").limit(25).get());
+
+  // Unauthenticated and cross-user access denied
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("aiMemory").limit(25).get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("aiMemory").doc("rule_001").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("aiMemory").doc("rule_001").delete()
+  );
+
+  // Unbounded or oversized list rejected
+  await assertFails(aliceCol.orderBy("createdAt", "desc").get());
+  await assertFails(aliceCol.orderBy("createdAt", "desc").limit(100).get());
+
+  // Immutable update rejected
+  await assertFails(ref.update({ learnedLesson: "Tampered rule" }));
+
+  // Shadow field, empty correction, oversized lesson, future timestamp rejected
+  await assertFails(
+    aliceCol.doc("rule_shadow").set(validAiMemoryPayload(ALICE_UID, { admin: true }))
+  );
+  await assertFails(
+    aliceCol.doc("rule_empty").set(validAiMemoryPayload(ALICE_UID, { userCorrection: "" }))
+  );
+  await assertFails(
+    aliceCol.doc("rule_long").set(validAiMemoryPayload(ALICE_UID, { learnedLesson: "X".repeat(301) }))
+  );
+  await assertFails(
+    aliceCol.doc("rule_future").set(
+      validAiMemoryPayload(ALICE_UID, { createdAt: new Date(Date.now() + 60000) })
+    )
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(ref.delete());
+});

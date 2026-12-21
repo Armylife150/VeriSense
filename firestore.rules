@@ -185,5 +185,38 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(investigationId);
     }
+
+    function isValidAiMemoryRule() {
+      let d = request.resource.data;
+      return d.keys().hasOnly([
+          'userId', 'reportId', 'originalVerdict', 'userCorrection',
+          'learnedLesson', 'aiAcknowledgement', 'category', 'createdAt'
+        ]) &&
+        d.userId == request.auth.uid &&
+        d.reportId is string && d.reportId.size() <= 128 &&
+        d.originalVerdict is string && d.originalVerdict.size() <= 100 &&
+        d.userCorrection is string && d.userCorrection.size() >= 1 && d.userCorrection.size() <= 600 &&
+        d.learnedLesson is string && d.learnedLesson.size() >= 1 && d.learnedLesson.size() <= 300 &&
+        d.aiAcknowledgement is string && d.aiAcknowledgement.size() <= 600 &&
+        d.category is string && d.category.size() >= 1 && d.category.size() <= 40 &&
+        d.createdAt is timestamp && d.createdAt <= request.time;
+    }
+
+    match /users/{userId}/aiMemory/{ruleId} {
+      allow get: if isSignedIn() && request.auth.uid == userId && isValidId(ruleId);
+      allow list: if isSignedIn() &&
+        request.auth.uid == userId &&
+        request.query.limit != null &&
+        request.query.limit <= 50;
+
+      allow create: if isSignedIn() &&
+        request.auth.uid == userId &&
+        isValidId(ruleId) &&
+        isValidAiMemoryRule();
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(ruleId);
+    }
   }
 }

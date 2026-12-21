@@ -142,7 +142,7 @@ class EvidenceMediaStore(context: Context) {
     }
 
     companion object {
-        private const val MAX_LOCAL_AUDIO_BYTES = 10 * 1024 * 1024 // 10 MB WAV cap
+        private const val MAX_LOCAL_AUDIO_BYTES = 12 * 1024 * 1024 // 12 MB WAV cap (covers up to 5 min 16kHz mono)
         val SAFE_FILE_NAME_REGEX =
             Regex("^(vid|aud|img)_[a-zA-Z0-9_\\-]{1,64}\\.(mp4|webm|mov|3gp|mkv|wav|jpg)$")
     }

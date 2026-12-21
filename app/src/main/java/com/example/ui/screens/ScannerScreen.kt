@@ -96,6 +96,7 @@ import com.example.ui.components.FuturisticBackdrop
 import com.example.ui.components.HoloButtonShape
 import com.example.ui.components.HoloCardShape
 import com.example.ui.components.HoloPanel
+import com.example.ui.components.LiveFaceDiagnosisOverlay
 import com.example.ui.components.OcularHudOverlay
 import com.example.ui.components.PolygraphOscilloscope
 import com.example.ui.components.VoiceWaveformStrip
@@ -106,7 +107,10 @@ import com.example.ui.theme.EmeraldSignal
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianElevated
 import com.example.ui.theme.ObsidianSurface
+import com.example.ui.components.formatDurationClock
+import com.example.ui.components.formatDurationHuman
 import com.example.ui.theme.ObsidianVoid
+import com.example.viewmodel.MIN_SCAN_DURATION_SEC
 import com.example.viewmodel.VeriSenseUiState
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -277,7 +281,7 @@ fun ScannerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(310.dp)
+                    .height(340.dp)
                     .clip(HoloCardShape)
                     .border(1.5.dp, borderColor, HoloCardShape)
                     .background(ObsidianSurface)
@@ -292,6 +296,13 @@ fun ScannerScreen(
                     eyeTelemetry = eye,
                     scanPhase = uiState.scanPhase,
                     showEyeReticle = uiState.showEyeReticle,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                LiveFaceDiagnosisOverlay(
+                    telemetry = uiState.telemetry,
+                    scanPhase = uiState.scanPhase,
+                    isFullScreen = false,
                     modifier = Modifier.fillMaxSize()
                 )
 
@@ -323,7 +334,7 @@ fun ScannerScreen(
                             Text(
                                 text = when (uiState.scanPhase) {
                                     ScanPhase.CALIBRATING -> "CALIBRATING ${uiState.phaseSeconds}s"
-                                    ScanPhase.SCANNING -> "REC SCAN ${uiState.phaseSeconds}s / 10s"
+                                    ScanPhase.SCANNING -> "REC ${formatDurationClock(uiState.phaseSeconds)} / ${formatDurationClock(uiState.liveScanDurationSec)}"
                                     ScanPhase.ANALYZING -> "AI ANALYZING…"
                                     ScanPhase.READY -> if (eye.faceDetected) "OCULAR LOCK" else "ALIGN FACE"
                                 },
@@ -446,6 +457,7 @@ fun ScannerScreen(
             ScanControlDeck(
                 scanPhase = uiState.scanPhase,
                 phaseSeconds = uiState.phaseSeconds,
+                targetDurationSec = uiState.liveScanDurationSec,
                 isCalibrated = uiState.baseline.isCalibrated,
                 onStartCalibration = onStartCalibration,
                 onStartScan = onStartScan,
@@ -659,6 +671,13 @@ private fun FullScreenScannerView(
             modifier = Modifier.fillMaxSize()
         )
 
+        LiveFaceDiagnosisOverlay(
+            telemetry = uiState.telemetry,
+            scanPhase = uiState.scanPhase,
+            isFullScreen = true,
+            modifier = Modifier.fillMaxSize()
+        )
+
         // Top floating status + camera/exit controls
         Box(
             modifier = Modifier
@@ -700,7 +719,7 @@ private fun FullScreenScannerView(
                             Text(
                                 text = when (uiState.scanPhase) {
                                     ScanPhase.CALIBRATING -> "CALIBRATING ${uiState.phaseSeconds}s"
-                                    ScanPhase.SCANNING -> "REC ${uiState.phaseSeconds}s / 10s"
+                                    ScanPhase.SCANNING -> "REC ${formatDurationClock(uiState.phaseSeconds)} / ${formatDurationClock(uiState.liveScanDurationSec)}"
                                     ScanPhase.ANALYZING -> "AI ANALYZING…"
                                     ScanPhase.READY -> if (eye.faceDetected) "OCULAR LOCK" else "ALIGN FACE"
                                 },
@@ -860,6 +879,7 @@ private fun FullScreenScannerView(
             ScanControlDeck(
                 scanPhase = uiState.scanPhase,
                 phaseSeconds = uiState.phaseSeconds,
+                targetDurationSec = uiState.liveScanDurationSec,
                 isCalibrated = uiState.baseline.isCalibrated,
                 onStartCalibration = onStartCalibration,
                 onStartScan = onStartScan,
@@ -908,6 +928,7 @@ private fun FullScreenMetricChip(
 private fun ScanControlDeck(
     scanPhase: ScanPhase,
     phaseSeconds: Int,
+    targetDurationSec: Int,
     isCalibrated: Boolean,
     onStartCalibration: () -> Unit,
     onStartScan: () -> Unit,
@@ -967,7 +988,7 @@ private fun ScanControlDeck(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = stringResource(R.string.start_live_scan),
+                        text = "Start Scan (${formatDurationHuman(targetDurationSec)})",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
@@ -1008,10 +1029,12 @@ private fun ScanControlDeck(
             }
 
             ScanPhase.SCANNING -> {
+                val minReached = phaseSeconds >= MIN_SCAN_DURATION_SEC
+                val minRemaining = (MIN_SCAN_DURATION_SEC - phaseSeconds).coerceAtLeast(0)
                 OutlinedButton(
                     onClick = onCancelPhase,
                     modifier = Modifier
-                        .weight(0.8f)
+                        .weight(0.75f)
                         .height(52.dp)
                         .testTag("cancel_phase_button"),
                     shape = RoundedCornerShape(14.dp),
@@ -1024,14 +1047,17 @@ private fun ScanControlDeck(
 
                 Button(
                     onClick = onStopAndAnalyze,
+                    enabled = minReached,
                     modifier = Modifier
-                        .weight(1.5f)
+                        .weight(1.55f)
                         .height(52.dp)
                         .testTag("scan_action_button"),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = CrimsonAlert,
-                        contentColor = Color.White
+                        contentColor = Color.White,
+                        disabledContainerColor = AmberCaution.copy(alpha = 0.22f),
+                        disabledContentColor = AmberCaution
                     )
                 ) {
                     Icon(
@@ -1041,7 +1067,11 @@ private fun ScanControlDeck(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "${stringResource(R.string.stop_and_analyze)} (${phaseSeconds}s)",
+                        text = if (minReached) {
+                            "${stringResource(R.string.stop_and_analyze)} (${formatDurationClock(phaseSeconds)})"
+                        } else {
+                            "Min 30s (${minRemaining}s left)"
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1
                     )

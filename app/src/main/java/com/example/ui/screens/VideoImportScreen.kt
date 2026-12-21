@@ -1,5 +1,14 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -11,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,19 +29,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,9 +55,14 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -54,13 +72,20 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.model.ScanPhase
+import com.example.sensors.ScreenCaptureLiveState
+import com.example.sensors.ScreenCaptureService
+import com.example.sensors.ScreenCaptureStateHolder
 import com.example.ui.components.FuturisticBackdrop
 import com.example.ui.components.HoloButtonShape
-import com.example.ui.components.HoloCardShape
 import com.example.ui.components.HoloPanel
+import com.example.ui.components.formatDurationClock
+import com.example.ui.components.formatDurationHuman
 import com.example.ui.theme.AmberCaution
+import com.example.ui.theme.CrimsonAlert
+import com.example.ui.theme.CyberMagenta
 import com.example.ui.theme.CyanPulse
 import com.example.ui.theme.EmeraldSignal
 import com.example.ui.theme.ObsidianBorder
@@ -77,10 +102,75 @@ fun VideoImportScreen(
     onClearVideo: () -> Unit,
     onQuestionContextChange: (String) -> Unit,
     onAnalyzeVideo: (android.content.Context) -> Unit,
+    screenWatchState: ScreenCaptureLiveState = ScreenCaptureLiveState(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
+    var canDrawOverlay by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+        )
+    }
+
+    val overlaySettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        canDrawOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+    }
+
+    val projectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            canDrawOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+            val startIntent = ScreenCaptureService.createStartIntent(
+                context = context,
+                resultCode = result.resultCode,
+                resultData = data,
+                durationSec = uiState.liveScanDurationSec,
+                questionContext = uiState.videoQuestionContext,
+                enableFloatingHud = canDrawOverlay
+            )
+            ContextCompat.startForegroundService(context, startIntent)
+        }
+    }
+
+    val launchProjectionPrompt = {
+        val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+        if (mgr != null) {
+            ScreenCaptureStateHolder.clearError()
+            projectionLauncher.launch(mgr.createScreenCaptureIntent())
+        }
+    }
+
+    val screenWatchPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        // Proceed with MediaProjection regardless; audio & notification features degrade gracefully if denied
+        launchProjectionPrompt()
+    }
+
+    val startScreenWatch = {
+        val needed = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (needed.isNotEmpty()) {
+            screenWatchPermLauncher.launch(needed.toTypedArray())
+        } else {
+            launchProjectionPrompt()
+        }
+    }
 
     // Zero-permission Android Photo Picker (Play Policy compliant)
     val videoPickerLauncher = rememberLauncherForActivityResult(
@@ -111,16 +201,40 @@ fun VideoImportScreen(
         ) {
             Column {
                 Text(
-                    text = "Video Lie Analyzer",
+                    text = "Video & Screen Lie Analyzer",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "IMPORT ANY RECORDED CLIP • AI LIP-READING, EYES, FACS & VOICE DECEPTION",
+                    text = "WATCH YOUTUBE / NEWS ON SCREEN OR IMPORT ANY RECORDED CLIP",
                     style = MaterialTheme.typography.labelSmall,
                     color = CyanPulse
                 )
             }
+
+            // Live Screen Video Watch Panel (YouTube, News, Live Streams)
+            LiveScreenWatchPanel(
+                screenWatchState = screenWatchState,
+                targetDurationSec = uiState.liveScanDurationSec,
+                canDrawOverlay = canDrawOverlay,
+                isAnalyzing = uiState.scanPhase == ScanPhase.ANALYZING,
+                onStartWatch = startScreenWatch,
+                onStopAndAnalyze = {
+                    context.startService(ScreenCaptureService.createStopAndAnalyzeIntent(context))
+                },
+                onCancelWatch = {
+                    context.startService(ScreenCaptureService.createCancelIntent(context))
+                },
+                onRequestOverlayPermission = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                        overlaySettingsLauncher.launch(intent)
+                    }
+                }
+            )
 
             // Video Preview or Picker Hero Panel
             val video = uiState.importedVideo
@@ -417,6 +531,306 @@ fun VideoImportScreen(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+internal fun LiveScreenWatchPanel(
+    screenWatchState: ScreenCaptureLiveState,
+    targetDurationSec: Int,
+    canDrawOverlay: Boolean,
+    isAnalyzing: Boolean,
+    onStartWatch: () -> Unit,
+    onStopAndAnalyze: () -> Unit,
+    onCancelWatch: () -> Unit,
+    onRequestOverlayPermission: () -> Unit
+) {
+    val accent = if (screenWatchState.isActive) CyberMagenta else CyanPulse
+    HoloPanel(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("live_screen_watch_card"),
+        accent = accent,
+        contentPadding = 16.dp
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (screenWatchState.isActive) {
+                            Icons.Filled.CastConnected
+                        } else {
+                            Icons.Filled.LiveTv
+                        },
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text(
+                            text = stringResource(R.string.screen_watch_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (screenWatchState.isActive) {
+                                "LIVE • ${formatDurationClock(screenWatchState.elapsedSec)} / ${formatDurationClock(screenWatchState.targetDurationSec)} • ${screenWatchState.audioSourceLabel.uppercase()}"
+                            } else {
+                                "YOUTUBE • NEWS • LIVESTREAMS (${formatDurationHuman(targetDurationSec)} WINDOW)"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accent
+                        )
+                    }
+                }
+            }
+
+            if (screenWatchState.isActive) {
+                val outcomeAccent = when {
+                    !screenWatchState.faceDetected -> CyanPulse
+                    screenWatchState.probableLiePercent >= 66 -> CrimsonAlert
+                    screenWatchState.probableLiePercent >= 50 -> CyberMagenta
+                    screenWatchState.probableLiePercent >= 34 -> AmberCaution
+                    else -> EmeraldSignal
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ObsidianVoid.copy(alpha = 0.8f),
+                    border = BorderStroke(1.dp, outcomeAccent.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("screen_watch_live_status")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(outcomeAccent)
+                                )
+                                Text(
+                                    text = screenWatchState.probableOutcomeLabel.uppercase(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = outcomeAccent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "T ${screenWatchState.probableTruthPercent}% / L ${screenWatchState.probableLiePercent}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+
+                        val truthWeight = screenWatchState.probableTruthPercent.coerceIn(5, 95) / 100f
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.12f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(truthWeight)
+                                    .fillMaxHeight()
+                                    .background(EmeraldSignal)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight((1f - truthWeight).coerceAtLeast(0.05f))
+                                    .fillMaxHeight()
+                                    .background(CrimsonAlert)
+                            )
+                        }
+
+                        Text(
+                            text = "AI SEEING: " + screenWatchState.liveObservations
+                                .ifEmpty { listOf("Switch to YouTube or News video…") }
+                                .joinToString(" • "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onCancelWatch,
+                        modifier = Modifier
+                            .weight(0.85f)
+                            .height(50.dp)
+                            .testTag("cancel_screen_watch_button"),
+                        shape = HoloButtonShape,
+                        border = BorderStroke(1.dp, ObsidianBorder)
+                    ) {
+                        Text(text = stringResource(R.string.cancel_scan))
+                    }
+                    Button(
+                        onClick = onStopAndAnalyze,
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .height(50.dp)
+                            .testTag("stop_screen_watch_button"),
+                        shape = HoloButtonShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CyberMagenta,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Stop,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.screen_watch_stop_analyze),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = stringResource(R.string.screen_watch_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (!screenWatchState.errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = screenWatchState.errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AmberCaution
+                    )
+                }
+
+                // Optional floating HUD permission toggle row (gives live pill right on top of YouTube/News)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ObsidianElevated,
+                    border = BorderStroke(
+                        1.dp,
+                        if (canDrawOverlay) EmeraldSignal.copy(alpha = 0.45f) else ObsidianBorder
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Layers,
+                                contentDescription = null,
+                                tint = if (canDrawOverlay) EmeraldSignal else AmberCaution,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.screen_watch_floating_hud_title),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (canDrawOverlay) {
+                                        stringResource(R.string.screen_watch_floating_hud_enabled)
+                                    } else {
+                                        stringResource(R.string.screen_watch_floating_hud_optional)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (!canDrawOverlay) {
+                            OutlinedButton(
+                                onClick = onRequestOverlayPermission,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("enable_floating_hud_button"),
+                                shape = HoloButtonShape,
+                                border = BorderStroke(1.dp, AmberCaution.copy(alpha = 0.7f))
+                            ) {
+                                Text(
+                                    text = "Enable",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AmberCaution
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = "Floating HUD ready",
+                                tint = EmeraldSignal,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = onStartWatch,
+                    enabled = !isAnalyzing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("start_screen_watch_button"),
+                    shape = HoloButtonShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CyberMagenta,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.LiveTv,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.screen_watch_start_cta),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
     }
 }

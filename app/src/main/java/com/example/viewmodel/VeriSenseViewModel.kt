@@ -10,12 +10,16 @@ import com.example.ai.VeriSenseAiRepository
 import com.example.audio.MechaSoundEffect
 import com.example.audio.MechaSoundEngine
 import com.example.audio.SoundPlayer
+import com.example.firebase.AiMemoryRepository
 import com.example.firebase.InvestigationRepository
 import com.example.firebase.ScanReportRepository
 import com.example.model.AiCueAnalysisReport
+import com.example.model.AiFeedbackRule
 import com.example.model.AiReportUiState
 import com.example.model.BaselineProfile
 import com.example.model.EvidenceMediaType
+import com.example.model.EyeTelemetry
+import com.example.model.FacialMicroTelemetry
 import com.example.model.InvestigationStatus
 import com.example.model.LiveTelemetryState
 import com.example.model.SavedInvestigation
@@ -23,10 +27,12 @@ import com.example.model.ScanPhase
 import com.example.model.ScanWindowSummary
 import com.example.model.TelemetrySeriesPoint
 import com.example.model.VideoImportMetadata
+import com.example.model.VideoScanPayload
 import com.example.model.VoiceBreathTelemetry
 import java.util.UUID
 import com.example.sensors.EvidenceMediaStore
 import com.example.sensors.FacialOcularAnalyzer
+import com.example.sensors.ScreenCaptureStateHolder
 import com.example.sensors.VideoFileAnalyzer
 import com.example.sensors.VisionFrameOutput
 import com.example.sensors.VoiceBreathAnalyzer
@@ -44,7 +50,8 @@ import kotlinx.coroutines.launch
 
 private const val TAG = "VeriSenseViewModel"
 private const val CALIBRATION_DURATION_SEC = 5
-private const val MAX_SCAN_DURATION_SEC = 10
+const val MIN_SCAN_DURATION_SEC = 30
+const val MAX_SCAN_DURATION_SEC = 300
 private const val MAX_QUESTION_LENGTH = 300
 
 enum class AppTab {
@@ -59,6 +66,7 @@ data class VeriSenseUiState(
     val useFrontCamera: Boolean = false,
     val scanPhase: ScanPhase = ScanPhase.READY,
     val phaseSeconds: Int = 0,
+    val liveScanDurationSec: Int = MIN_SCAN_DURATION_SEC,
     val questionText: String = "",
     val baseline: BaselineProfile = BaselineProfile(),
     val telemetry: LiveTelemetryState = LiveTelemetryState(),
@@ -73,7 +81,11 @@ data class VeriSenseUiState(
     val videoQuestionContext: String = "",
     val isLoadingVideoMeta: Boolean = false,
     val cloudSyncError: String? = null,
-    val soundEnabled: Boolean = true
+    val soundEnabled: Boolean = true,
+    val learnedAiRules: List<AiFeedbackRule> = emptyList(),
+    val isCoachingAi: Boolean = false,
+    val lastAiCoachReply: String? = null,
+    val aiCoachError: String? = null
 )
 
 class VeriSenseViewModel(
@@ -81,11 +93,24 @@ class VeriSenseViewModel(
     private val videoFileAnalyzer: VideoFileAnalyzer = VideoFileAnalyzer(),
     private val reportRepository: ScanReportRepository? = null,
     private val investigationRepository: InvestigationRepository? = null,
+    private val aiMemoryRepository: AiMemoryRepository? = null,
     private val evidenceMediaStore: EvidenceMediaStore? = null,
-    private val soundPlayer: SoundPlayer = MechaSoundEngine()
+    private val soundPlayer: SoundPlayer = MechaSoundEngine(),
+    initialScanDurationSec: Int = MIN_SCAN_DURATION_SEC,
+    private val onSaveScanDuration: ((Int) -> Unit)? = null,
+    initialLearnedRules: List<AiFeedbackRule> = emptyList(),
+    private val onSaveLearnedRules: ((List<AiFeedbackRule>) -> Unit)? = null
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(VeriSenseUiState())
+    private val _uiState = MutableStateFlow(
+        VeriSenseUiState(
+            liveScanDurationSec = initialScanDurationSec.coerceIn(
+                MIN_SCAN_DURATION_SEC,
+                MAX_SCAN_DURATION_SEC
+            ),
+            learnedAiRules = initialLearnedRules.take(25)
+        )
+    )
     val uiState: StateFlow<VeriSenseUiState> = _uiState.asStateFlow()
 
     val voiceAnalyzer = VoiceBreathAnalyzer(onTelemetry = ::onVoiceTelemetry)
@@ -162,6 +187,37 @@ class VeriSenseViewModel(
                 }
             }
         }
+        if (aiMemoryRepository != null) {
+            viewModelScope.launch {
+                try {
+                    aiMemoryRepository.observeRules().collect { cloudRules ->
+                        _uiState.update { state ->
+                            state.copy(
+                                learnedAiRules = cloudRules,
+                                cloudSyncError = null
+                            )
+                        }
+                        onSaveLearnedRules?.invoke(cloudRules)
+                    }
+                } catch (e: Throwable) {
+                    val firestoreError = generateSequence(e) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && e is CancellationException) throw e
+                    Log.e(TAG, "Cloud AI memory observation failed", e)
+                }
+            }
+        }
+        viewModelScope.launch {
+            ScreenCaptureStateHolder.completedPayload.collect { payload ->
+                if (payload != null) {
+                    val consumed = ScreenCaptureStateHolder.consumeCompletedPayload()
+                    if (consumed != null) {
+                        analyzeScreenCapturePayload(consumed)
+                    }
+                }
+            }
+        }
     }
 
     // Accumulators for calibration and active scan windows
@@ -194,6 +250,7 @@ class VeriSenseViewModel(
     @Volatile private var capturedResponseFace: Bitmap? = null
     @Volatile private var capturedEyeStrip: Bitmap? = null
     private val capturedLipCrops = mutableListOf<Bitmap>()
+    @Volatile private var smoothedLiveStress: Float = -1f
 
     fun toggleSoundEffects() {
         val nextEnabled = !_uiState.value.soundEnabled
@@ -202,6 +259,16 @@ class VeriSenseViewModel(
         if (nextEnabled) {
             soundPlayer.play(MechaSoundEffect.TRANSFORM_EXPAND)
         }
+    }
+
+    fun updateLiveScanDuration(seconds: Int) {
+        if (_uiState.value.scanPhase == ScanPhase.SCANNING) return
+        val clamped = seconds.coerceIn(MIN_SCAN_DURATION_SEC, MAX_SCAN_DURATION_SEC)
+        if (clamped != _uiState.value.liveScanDurationSec) {
+            soundPlayer.play(MechaSoundEffect.UI_SHIFT)
+        }
+        _uiState.update { it.copy(liveScanDurationSec = clamped) }
+        onSaveScanDuration?.invoke(clamped)
     }
 
     fun selectTab(tab: AppTab) {
@@ -297,7 +364,10 @@ class VeriSenseViewModel(
                         _uiState.update { it.copy(aiReportState = AiReportUiState.Streaming(msg)) }
                     }
                 )
-                val report = aiRepository.analyzeImportedVideo(payload) { msg ->
+                val report = aiRepository.analyzeImportedVideo(
+                    payload = payload,
+                    learnedRules = _uiState.value.learnedAiRules
+                ) { msg ->
                     _uiState.update { it.copy(aiReportState = AiReportUiState.Streaming(msg)) }
                 }
                 val archivedVideoName = evidenceMediaStore?.archiveImportedVideo(
@@ -334,6 +404,70 @@ class VeriSenseViewModel(
                         scanPhase = ScanPhase.READY,
                         aiReportState = AiReportUiState.Error(
                             e.localizedMessage ?: "Failed to analyze the imported video."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun analyzeScreenCapturePayload(payload: VideoScanPayload) {
+        analysisJob?.cancel()
+        soundPlayer.play(MechaSoundEffect.ANALYZE_DEPLOY)
+        _uiState.update {
+            it.copy(
+                scanPhase = ScanPhase.ANALYZING,
+                activeTab = AppTab.REPORT,
+                isFullScreenScanner = false,
+                aiReportState = AiReportUiState.Loading
+            )
+        }
+
+        analysisJob = viewModelScope.launch {
+            try {
+                val report = aiRepository.analyzeImportedVideo(
+                    payload = payload,
+                    learnedRules = _uiState.value.learnedAiRules
+                ) { msg ->
+                    _uiState.update { it.copy(aiReportState = AiReportUiState.Streaming(msg)) }
+                }
+                val archivedAudio = payload.extractedAudioWavBytes?.let {
+                    evidenceMediaStore?.archiveLiveAudioWav(it)
+                }.orEmpty()
+                val archivedSnapshot = payload.sampledKeyframes.firstOrNull()?.let {
+                    evidenceMediaStore?.archiveFaceSnapshot(it)
+                }.orEmpty()
+                val enrichedReport = if (archivedAudio.isNotBlank() || archivedSnapshot.isNotBlank()) {
+                    report.copy(
+                        mediaFileName = archivedAudio,
+                        snapshotFileName = archivedSnapshot,
+                        mediaType = EvidenceMediaType.LIVE_SCAN
+                    )
+                } else {
+                    report
+                }
+                persistAndDisplayReport(enrichedReport)
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Screen watch AI analysis timed out", e)
+                soundPlayer.play(MechaSoundEffect.POWER_DOWN)
+                _uiState.update {
+                    it.copy(
+                        scanPhase = ScanPhase.READY,
+                        aiReportState = AiReportUiState.Error(
+                            "Screen video analysis timed out. Try a shorter watch window."
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Screen watch AI analysis failed", e)
+                soundPlayer.play(MechaSoundEffect.POWER_DOWN)
+                _uiState.update {
+                    it.copy(
+                        scanPhase = ScanPhase.READY,
+                        aiReportState = AiReportUiState.Error(
+                            e.localizedMessage ?: "Failed to analyze on-screen video."
                         )
                     )
                 }
@@ -393,6 +527,91 @@ class VeriSenseViewModel(
 
     fun clearInvestigationStatusMessage() {
         _uiState.update { it.copy(investigationStatusMessage = null) }
+    }
+
+    fun submitAiCorrection(report: AiCueAnalysisReport?, correctionText: String) {
+        val cleaned = correctionText.trim().take(600)
+        if (cleaned.isBlank() || _uiState.value.isCoachingAi) return
+
+        soundPlayer.play(MechaSoundEffect.UI_SHIFT)
+        _uiState.update {
+            it.copy(
+                isCoachingAi = true,
+                aiCoachError = null,
+                lastAiCoachReply = null
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val learnedRule = aiRepository.learnFromUserCorrection(
+                    report = report,
+                    userCorrection = cleaned,
+                    existingRules = _uiState.value.learnedAiRules
+                )
+                persistLearnedRule(learnedRule)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "AI feedback coaching failed", e)
+                soundPlayer.play(MechaSoundEffect.POWER_DOWN)
+                _uiState.update {
+                    it.copy(
+                        isCoachingAi = false,
+                        aiCoachError = e.localizedMessage
+                            ?: "Unable to reach AI coach right now. Check connection and retry."
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun persistLearnedRule(rule: AiFeedbackRule) {
+        soundPlayer.play(MechaSoundEffect.CALIBRATION_LOCK)
+        val repo = aiMemoryRepository
+        val finalRule = if (repo != null) {
+            val res = repo.saveRule(rule)
+            val savedId = res.getOrNull()
+            if (!savedId.isNullOrBlank()) rule.copy(id = savedId) else rule
+        } else {
+            rule
+        }
+
+        var updatedList: List<AiFeedbackRule> = emptyList()
+        _uiState.update { state ->
+            val deduped = state.learnedAiRules.filterNot { it.id == finalRule.id }
+            updatedList = (listOf(finalRule) + deduped).take(25)
+            state.copy(
+                learnedAiRules = updatedList,
+                isCoachingAi = false,
+                lastAiCoachReply = finalRule.aiAcknowledgement.ifBlank {
+                    "Remembered: ${finalRule.learnedLesson}"
+                },
+                aiCoachError = null
+            )
+        }
+        onSaveLearnedRules?.invoke(updatedList)
+    }
+
+    fun deleteLearnedRule(ruleId: String) {
+        if (ruleId.isBlank()) return
+        soundPlayer.play(MechaSoundEffect.POWER_DOWN)
+        var updatedList: List<AiFeedbackRule> = emptyList()
+        _uiState.update { state ->
+            updatedList = state.learnedAiRules.filterNot { it.id == ruleId }
+            state.copy(learnedAiRules = updatedList)
+        }
+        onSaveLearnedRules?.invoke(updatedList)
+
+        val repo = aiMemoryRepository
+        if (repo != null) {
+            viewModelScope.launch {
+                val res = repo.deleteRule(ruleId)
+                if (res.isFailure) {
+                    Log.w(TAG, "Cloud AI rule deletion failed", res.exceptionOrNull())
+                }
+            }
+        }
     }
 
     fun saveInvestigationFromReport(
@@ -735,6 +954,25 @@ class VeriSenseViewModel(
         facialAnalyzer.resetWindowCounters()
         voiceAnalyzer.startRecordingClip()
 
+        val targetDuration = _uiState.value.liveScanDurationSec.coerceIn(
+            MIN_SCAN_DURATION_SEC,
+            MAX_SCAN_DURATION_SEC
+        )
+        val keyframeSeconds = setOf(
+            5,
+            (targetDuration * 0.35f).toInt().coerceAtLeast(8),
+            (targetDuration * 0.70f).toInt().coerceAtLeast(15),
+            (targetDuration - 2).coerceAtLeast(20)
+        )
+        val lipCaptureSeconds = setOf(
+            (targetDuration * 0.12f).toInt().coerceAtLeast(3),
+            (targetDuration * 0.28f).toInt().coerceAtLeast(7),
+            (targetDuration * 0.45f).toInt().coerceAtLeast(12),
+            (targetDuration * 0.62f).toInt().coerceAtLeast(17),
+            (targetDuration * 0.78f).toInt().coerceAtLeast(22),
+            (targetDuration * 0.90f).toInt().coerceAtLeast(26)
+        )
+
         _uiState.update {
             it.copy(
                 scanPhase = ScanPhase.SCANNING,
@@ -743,36 +981,37 @@ class VeriSenseViewModel(
         }
 
         phaseJob = viewModelScope.launch {
-            for (sec in 1..MAX_SCAN_DURATION_SEC) {
+            for (sec in 1..targetDuration) {
                 delay(1_000L)
                 _uiState.update { it.copy(phaseSeconds = sec) }
-                // Capture crisp mid-response & late-response face + binocular eye keyframes
-                if (sec == 3 || sec == 6) {
+                if (sec in keyframeSeconds) {
                     facialAnalyzer.requestKeyframeCapture()
                 }
-                // Capture chronological macro lip-reading mouth crops during speech
-                if (sec == 1 || sec == 2 || sec == 4 || sec == 5 || sec == 7 || sec == 8) {
+                if (sec in lipCaptureSeconds) {
                     facialAnalyzer.requestLipFrameCapture()
                 }
             }
-            stopScanAndAnalyze()
+            stopScanAndAnalyze(forceAutoComplete = true)
         }
     }
 
     fun cancelActivePhase() {
         phaseJob?.cancel()
         voiceAnalyzer.stopAndExtractWavClip()
+        smoothedLiveStress = -1f
         soundPlayer.play(MechaSoundEffect.POWER_DOWN)
         _uiState.update {
             it.copy(scanPhase = ScanPhase.READY, phaseSeconds = 0)
         }
     }
 
-    fun stopScanAndAnalyze() {
-        if (_uiState.value.scanPhase != ScanPhase.SCANNING) return
+    fun stopScanAndAnalyze(forceAutoComplete: Boolean = false) {
+        val current = _uiState.value
+        if (current.scanPhase != ScanPhase.SCANNING) return
+        if (!forceAutoComplete && current.phaseSeconds < MIN_SCAN_DURATION_SEC) return
         phaseJob?.cancel()
 
-        val elapsedSec = _uiState.value.phaseSeconds.coerceAtLeast(1)
+        val elapsedSec = current.phaseSeconds.coerceAtLeast(MIN_SCAN_DURATION_SEC)
         val wavClip = voiceAnalyzer.stopAndExtractWavClip()
         val currentState = _uiState.value
         val eye = currentState.telemetry.eye
@@ -845,7 +1084,10 @@ class VeriSenseViewModel(
 
         analysisJob = viewModelScope.launch {
             try {
-                val report = aiRepository.analyzeScan(summary) { note ->
+                val report = aiRepository.analyzeScan(
+                    summary = summary,
+                    learnedRules = _uiState.value.learnedAiRules
+                ) { note ->
                     _uiState.update { it.copy(aiReportState = AiReportUiState.Streaming(note)) }
                 }
                 val archivedAudio = summary.recordedAudioWav?.let {
@@ -916,6 +1158,7 @@ class VeriSenseViewModel(
         capturedResponseFace = null
         capturedEyeStrip = null
         synchronized(capturedLipCrops) { capturedLipCrops.clear() }
+        smoothedLiveStress = -1f
     }
 
     private fun onVisionOutput(output: VisionFrameOutput) {
@@ -974,6 +1217,9 @@ class VeriSenseViewModel(
                 lipCompression = facial.lipCompression,
                 voice = state.telemetry.voice
             )
+            val effectiveStress = updateSmoothedStress(stressIdx, state.scanPhase, eye.faceDetected)
+            val observations = buildLiveAiObservations(eye, facial, state.telemetry.voice)
+            val probable = computeProbableOutcome(effectiveStress, eye.faceDetected, state.scanPhase)
             val updatedSeries = maybeAppendSeries(
                 current = state.telemetry.series,
                 pupilDelta = eye.pupilBaselineDeltaPercent,
@@ -986,6 +1232,10 @@ class VeriSenseViewModel(
                     facial = facial,
                     combinedBreathBpm = combinedBreath,
                     compositeStressIndex = stressIdx,
+                    liveObservations = observations,
+                    probableOutcomeLabel = probable.label,
+                    probableTruthPercent = probable.truthPercent,
+                    probableLiePercent = probable.liePercent,
                     series = updatedSeries
                 )
             )
@@ -1026,6 +1276,9 @@ class VeriSenseViewModel(
                 lipCompression = facial.lipCompression,
                 voice = voice
             )
+            val effectiveStress = updateSmoothedStress(stressIdx, state.scanPhase, eye.faceDetected)
+            val observations = buildLiveAiObservations(eye, facial, voice)
+            val probable = computeProbableOutcome(effectiveStress, eye.faceDetected, state.scanPhase)
             val updatedSeries = maybeAppendSeries(
                 current = state.telemetry.series,
                 pupilDelta = eye.pupilBaselineDeltaPercent,
@@ -1037,10 +1290,28 @@ class VeriSenseViewModel(
                     voice = voice,
                     combinedBreathBpm = combinedBreath,
                     compositeStressIndex = stressIdx,
+                    liveObservations = observations,
+                    probableOutcomeLabel = probable.label,
+                    probableTruthPercent = probable.truthPercent,
+                    probableLiePercent = probable.liePercent,
                     series = updatedSeries
                 )
             )
         }
+    }
+
+    private fun updateSmoothedStress(
+        rawStress: Int,
+        scanPhase: ScanPhase,
+        faceDetected: Boolean
+    ): Int {
+        if (!faceDetected) return rawStress.coerceIn(0, 100)
+        val clamped = rawStress.coerceIn(0, 100).toFloat()
+        val alpha = if (scanPhase == ScanPhase.SCANNING) 0.14f else 0.28f
+        val prev = smoothedLiveStress
+        val next = if (prev < 0f) clamped else (prev * (1f - alpha) + clamped * alpha)
+        smoothedLiveStress = next
+        return next.toInt().coerceIn(0, 100)
     }
 
     private fun fuseBreathRate(opticalBpm: Float, acousticBpm: Float): Float {
@@ -1112,4 +1383,104 @@ class VeriSenseViewModel(
         capturedEyeStrip = null
         synchronized(capturedLipCrops) { capturedLipCrops.clear() }
     }
+}
+
+internal data class LiveProbableOutcome(
+    val label: String,
+    val truthPercent: Int,
+    val liePercent: Int
+)
+
+internal fun buildLiveAiObservations(
+    eye: EyeTelemetry,
+    facial: FacialMicroTelemetry,
+    voice: VoiceBreathTelemetry
+): List<String> {
+    if (!eye.faceDetected) {
+        return listOf("Scanning for subject face…")
+    }
+    val items = mutableListOf<String>()
+    val pupilDelta = eye.pupilBaselineDeltaPercent.takeIf { it.isFinite() } ?: 0f
+    val saccadeVel = eye.saccadeVelocity.takeIf { it.isFinite() } ?: 0f
+    val brow = facial.browTension.takeIf { it.isFinite() } ?: 0f
+    val lipComp = facial.lipCompression.takeIf { it.isFinite() } ?: 0f
+    val mouthAsym = facial.mouthAsymmetry.takeIf { it.isFinite() } ?: 0f
+    val headTremor = facial.headMicroTremor.takeIf { it.isFinite() } ?: 0f
+    val pitchDelta = voice.pitchDeltaPercent.takeIf { it.isFinite() } ?: 0f
+    val jitter = voice.vocalJitterPercent.takeIf { it.isFinite() } ?: 0f
+
+    if (pupilDelta >= 7f) {
+        items.add("Pupil Dilation +${pupilDelta.toInt()}%")
+    } else if (pupilDelta <= -7f) {
+        items.add("Pupil Constriction ${pupilDelta.toInt()}%")
+    }
+    if (eye.gazeZone.isNotBlank() && !eye.gazeZone.equals("Center", ignoreCase = true)) {
+        items.add("Gaze Averted ${eye.gazeZone}")
+    }
+    if (saccadeVel >= 2.2f) {
+        items.add("Rapid Eye Shifts")
+    }
+    if (brow >= 0.48f) {
+        items.add("Brow Furrow (AU4)")
+    }
+    if (lipComp >= 0.48f) {
+        items.add("Lip Press (AU24)")
+    }
+    if (mouthAsym >= 0.22f) {
+        items.add("Asymmetric Mouth (AU14)")
+    }
+    if (headTremor >= 0.35f) {
+        items.add("Head Micro-Tremor")
+    }
+    if (abs(pitchDelta) >= 10f && voice.isVoiceDetected) {
+        val sign = if (pitchDelta > 0f) "+" else ""
+        items.add("Voice Pitch $sign${pitchDelta.toInt()}%")
+    }
+    if (jitter >= 5.5f && voice.isVoiceDetected) {
+        items.add("Vocal Tremor")
+    }
+    if (items.isEmpty()) {
+        items.add("Steady Gaze")
+        items.add("Calm Baseline")
+    }
+    val viseme = facial.visemeState.trim()
+    if (viseme.isNotBlank() && !viseme.equals("REST", ignoreCase = true) && items.size < 4) {
+        items.add("Lips: $viseme")
+    }
+    return items.take(4)
+}
+
+internal fun computeProbableOutcome(
+    stressIndex: Int,
+    faceDetected: Boolean,
+    scanPhase: ScanPhase
+): LiveProbableOutcome {
+    if (!faceDetected) {
+        return LiveProbableOutcome(
+            label = "Awaiting Face Lock",
+            truthPercent = 50,
+            liePercent = 50
+        )
+    }
+    if (scanPhase == ScanPhase.CALIBRATING) {
+        return LiveProbableOutcome(
+            label = "Calibrating Baseline",
+            truthPercent = 50,
+            liePercent = 50
+        )
+    }
+    val clampedStress = stressIndex.coerceIn(0, 100)
+    val liePct = (12f + clampedStress * 0.78f).toInt().coerceIn(8, 92)
+    val truthPct = 100 - liePct
+    val label = when {
+        liePct >= 66 -> "Likely Deceptive"
+        liePct >= 50 -> "Elevated Stress"
+        liePct >= 34 -> "Mild Cognitive Load"
+        else -> "Likely Truthful"
+    }
+    return LiveProbableOutcome(
+        label = label,
+        truthPercent = truthPct,
+        liePercent = liePct
+    )
 }

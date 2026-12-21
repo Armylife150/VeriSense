@@ -11,23 +11,24 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HistoryEdu
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.HorizontalDivider
@@ -566,109 +567,143 @@ fun DetailedInvestigationLogCard(
         accent = CyanPulse,
         contentPadding = 16.dp
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            // Clean header row with compact exchange counter
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Filled.HistoryEdu,
-                    contentDescription = null,
-                    tint = CyanPulse,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    text = "AI DETAILED Q&A INVESTIGATION LOG",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = CyanPulse
-                )
-            }
-
-            if (questionAsked.isNotBlank()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    color = ObsidianVoid.copy(alpha = 0.72f),
-                    border = BorderStroke(1.dp, CyanPulse.copy(alpha = 0.4f))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    Icon(
+                        imageVector = Icons.Filled.HistoryEdu,
+                        contentDescription = null,
+                        tint = CyanPulse,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "AI DETAILED Q&A INVESTIGATION LOG",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = CyanPulse,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (detailedLog.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = CyanPulse.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, CyanPulse.copy(alpha = 0.35f))
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.HelpOutline,
-                                contentDescription = null,
-                                tint = CyanPulse,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "QUESTION ASKED",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = CyanPulse
-                            )
-                        }
                         Text(
-                            text = "“$questionAsked”",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = MaterialTheme.colorScheme.onSurface
+                            text = "${detailedLog.size} ${if (detailedLog.size == 1) "ENTRY" else "ENTRIES"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CyanPulse,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
                 }
             }
 
-            if (subjectResponse.isNotBlank()) {
+            // Single unified, uncluttered Q&A executive summary block with slim left accent rails
+            if (questionAsked.isNotBlank() || subjectResponse.isNotBlank()) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = ObsidianVoid.copy(alpha = 0.72f),
-                    border = BorderStroke(1.dp, CyberMagenta.copy(alpha = 0.45f))
+                    border = BorderStroke(1.dp, ObsidianBorder.copy(alpha = 0.75f))
                 ) {
                     Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.RecordVoiceOver,
-                                contentDescription = null,
-                                tint = CyberMagenta,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "RESPONSE GIVEN",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = CyberMagenta
-                            )
+                        if (questionAsked.isNotBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Min),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(50))
+                                        .background(CyanPulse)
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        text = "QUESTION ASKED",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CyanPulse
+                                    )
+                                    Text(
+                                        text = "“$questionAsked”",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
                         }
-                        Text(
-                            text = "“$subjectResponse”",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+
+                        if (questionAsked.isNotBlank() && subjectResponse.isNotBlank()) {
+                            HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.45f))
+                        }
+
+                        if (subjectResponse.isNotBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Min),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(50))
+                                        .background(CyberMagenta)
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        text = "RESPONSE GIVEN",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CyberMagenta
+                                    )
+                                    Text(
+                                        text = "“$subjectResponse”",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
 
+            // Sleek chronological vertical timeline rail
             if (detailedLog.isNotEmpty()) {
-                HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.55f))
                 Text(
-                    text = "CHRONOLOGICAL EXCHANGE & AI OBSERVATIONS",
+                    text = "TIMELINE & AI OBSERVATIONS",
                     style = MaterialTheme.typography.labelSmall,
                     color = SlateTextSecondary
                 )
 
-                detailedLog.forEachIndexed { index, entry ->
-                    DetailedLogEntryRow(
-                        index = index + 1,
-                        entry = entry
-                    )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    detailedLog.forEachIndexed { index, entry ->
+                        DetailedLogEntryRow(
+                            index = index + 1,
+                            entry = entry,
+                            isLast = index == detailedLog.lastIndex
+                        )
+                    }
                 }
             }
         }
@@ -678,16 +713,57 @@ fun DetailedInvestigationLogCard(
 @Composable
 private fun DetailedLogEntryRow(
     index: Int,
-    entry: DetailedLogEntry
+    entry: DetailedLogEntry,
+    isLast: Boolean
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        color = ObsidianElevated.copy(alpha = 0.82f),
-        border = BorderStroke(1.dp, ObsidianBorder)
+    val cueAccent = when {
+        entry.cueFlag.contains("calm", ignoreCase = true) ||
+            entry.cueFlag.contains("steady", ignoreCase = true) ||
+            entry.cueFlag.contains("truth", ignoreCase = true) ||
+            entry.cueFlag.contains("match", ignoreCase = true) -> EmeraldSignal
+        entry.cueFlag.contains("spike", ignoreCase = true) ||
+            entry.cueFlag.contains("strain", ignoreCase = true) ||
+            entry.cueFlag.contains("press", ignoreCase = true) ||
+            entry.cueFlag.contains("delight", ignoreCase = true) ||
+            entry.cueFlag.contains("lie", ignoreCase = true) -> CyberMagenta
+        entry.cueFlag.isNotBlank() -> AmberCaution
+        else -> CyanPulse
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Vertical timeline indicator column
         Column(
-            modifier = Modifier.padding(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.width(14.dp)
+        ) {
+            Spacer(modifier = Modifier.height(5.dp))
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(cueAccent)
+            )
+            if (!isLast) {
+                Box(
+                    modifier = Modifier
+                        .width(1.5.dp)
+                        .weight(1f)
+                        .padding(top = 4.dp)
+                        .background(ObsidianBorder.copy(alpha = 0.65f))
+                )
+            }
+        }
+
+        // Clean right-hand content column
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(bottom = if (isLast) 2.dp else 14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
@@ -695,52 +771,37 @@ private fun DetailedLogEntryRow(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = CyanPulse.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, CyanPulse.copy(alpha = 0.5f))
-                ) {
-                    Text(
-                        text = "#$index • ${entry.timestampLabel}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = CyanPulse,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                    )
-                }
+                Text(
+                    text = "${entry.timestampLabel}  •  Step $index",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CyanPulse
+                )
 
                 if (entry.cueFlag.isNotBlank()) {
-                    val cueAccent = when {
-                        entry.cueFlag.contains("calm", ignoreCase = true) ||
-                            entry.cueFlag.contains("steady", ignoreCase = true) ||
-                            entry.cueFlag.contains("truth", ignoreCase = true) -> EmeraldSignal
-                        entry.cueFlag.contains("spike", ignoreCase = true) ||
-                            entry.cueFlag.contains("strain", ignoreCase = true) ||
-                            entry.cueFlag.contains("lie", ignoreCase = true) -> CyberMagenta
-                        else -> AmberCaution
-                    }
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = cueAccent.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, cueAccent.copy(alpha = 0.45f))
+                        shape = RoundedCornerShape(50),
+                        color = cueAccent.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, cueAccent.copy(alpha = 0.42f))
                     ) {
                         Text(
-                            text = entry.cueFlag.uppercase(),
+                            text = entry.cueFlag,
                             style = MaterialTheme.typography.labelSmall,
                             color = cueAccent,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
                 }
             }
 
             if (entry.questionAsked.isNotBlank()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
-                        text = "ASKED:",
+                        text = "Asked",
                         style = MaterialTheme.typography.labelSmall,
-                        color = CyanPulse
+                        color = SlateTextSecondary
                     )
                     Text(
                         text = entry.questionAsked,
@@ -751,33 +812,40 @@ private fun DetailedLogEntryRow(
             }
 
             if (entry.responseGiven.isNotBlank()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
-                        text = "RESPONSE:",
+                        text = "Response",
                         style = MaterialTheme.typography.labelSmall,
                         color = CyberMagenta
                     )
                     Text(
-                        text = entry.responseGiven,
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "“${entry.responseGiven}”",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
 
             if (entry.aiObservation.isNotBlank()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "AI LOG:",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = EmeraldSignal
-                    )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = ObsidianElevated.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Text(
                         text = entry.aiObservation,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                     )
                 }
+            }
+
+            if (!isLast) {
+                HorizontalDivider(
+                    color = ObsidianBorder.copy(alpha = 0.35f),
+                    modifier = Modifier.padding(top = 4.dp)
+                )
             }
         }
     }

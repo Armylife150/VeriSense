@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.FolderSpecial
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.CenterFocusStrong
@@ -70,11 +71,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.firebase.AiMemoryRepository
 import com.example.firebase.InvestigationRepository
 import com.example.firebase.ScanReportRepository
 import com.example.firebase.configureAppCheck
 import com.example.firebase.signOutGoogle
+import com.example.model.ScanPhase
+import com.example.sensors.AppPreferences
 import com.example.sensors.EvidenceMediaStore
+import com.example.sensors.ScreenCaptureService
+import com.example.sensors.ScreenCaptureStateHolder
+import com.example.ui.components.SettingsDialog
+import com.example.ui.components.formatDurationClock
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.InvestigationsScreen
 import com.example.ui.screens.ReportScreen
@@ -153,10 +161,16 @@ fun VeriSenseRoot() {
                 key = signedInUser.uid,
                 factory = viewModelFactory {
                     initializer {
+                        val prefs = AppPreferences(context.applicationContext)
                         VeriSenseViewModel(
                             reportRepository = ScanReportRepository(context.applicationContext),
                             investigationRepository = InvestigationRepository(context.applicationContext),
-                            evidenceMediaStore = EvidenceMediaStore(context.applicationContext)
+                            aiMemoryRepository = AiMemoryRepository(context.applicationContext),
+                            evidenceMediaStore = EvidenceMediaStore(context.applicationContext),
+                            initialScanDurationSec = prefs.getLiveScanDurationSec(),
+                            onSaveScanDuration = prefs::setLiveScanDurationSec,
+                            initialLearnedRules = prefs.getAiFeedbackRules(),
+                            onSaveLearnedRules = prefs::saveAiFeedbackRules
                         )
                     }
                 }
@@ -184,9 +198,15 @@ fun VeriSenseRoot() {
                 key = "guest_session",
                 factory = viewModelFactory {
                     initializer {
+                        val prefs = AppPreferences(context.applicationContext)
                         VeriSenseViewModel(
                             reportRepository = null,
-                            evidenceMediaStore = EvidenceMediaStore(context.applicationContext)
+                            aiMemoryRepository = null,
+                            evidenceMediaStore = EvidenceMediaStore(context.applicationContext),
+                            initialScanDurationSec = prefs.getLiveScanDurationSec(),
+                            onSaveScanDuration = prefs::setLiveScanDurationSec,
+                            initialLearnedRules = prefs.getAiFeedbackRules(),
+                            onSaveLearnedRules = prefs::saveAiFeedbackRules
                         )
                     }
                 }
@@ -211,7 +231,10 @@ fun VeriSenseApp(
     onAuthAction: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val screenWatchState by ScreenCaptureStateHolder.liveState.collectAsStateWithLifecycle()
+    val appContext = LocalContext.current
     val isFullScreen = uiState.activeTab == AppTab.SCANNER && uiState.isFullScreenScanner
+    var showSettingsDialog by rememberSaveable { mutableStateOf(false) }
 
     BackHandler(enabled = isFullScreen) {
         viewModel.exitFullScreenScanner()
@@ -219,6 +242,21 @@ fun VeriSenseApp(
 
     BackHandler(enabled = !isFullScreen && uiState.activeTab != AppTab.SCANNER) {
         viewModel.selectTab(AppTab.SCANNER)
+    }
+
+    if (showSettingsDialog) {
+        SettingsDialog(
+            liveScanDurationSec = uiState.liveScanDurationSec,
+            isScanRunning = uiState.scanPhase == ScanPhase.SCANNING,
+            useFrontCamera = uiState.useFrontCamera,
+            showEyeReticle = uiState.showEyeReticle,
+            soundEnabled = uiState.soundEnabled,
+            onUpdateDuration = viewModel::updateLiveScanDuration,
+            onToggleCamera = viewModel::toggleCameraLens,
+            onToggleEyeReticle = viewModel::toggleEyeReticle,
+            onToggleSoundEffects = viewModel::toggleSoundEffects,
+            onDismiss = { showSettingsDialog = false }
+        )
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -276,6 +314,17 @@ fun VeriSenseApp(
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
+                                onClick = { showSettingsDialog = true },
+                                modifier = Modifier.testTag("settings_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Settings,
+                                    contentDescription = stringResource(R.string.settings_open),
+                                    tint = CyanPulse
+                                )
+                            }
+
+                            IconButton(
                                 onClick = { viewModel.toggleSoundEffects() },
                                 modifier = Modifier.testTag("sound_fx_toggle_button")
                             ) {
@@ -331,6 +380,49 @@ fun VeriSenseApp(
                                         color = CyanPulse
                                     )
                                 }
+                            }
+                        }
+                    }
+                    if (screenWatchState.isActive) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(CyberMagenta.copy(alpha = 0.16f))
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .testTag("screen_watch_active_banner"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "SCREEN WATCH • ${formatDurationClock(screenWatchState.elapsedSec)} • ${screenWatchState.probableOutcomeLabel.uppercase()}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CyberMagenta,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "T ${screenWatchState.probableTruthPercent}% / L ${screenWatchState.probableLiePercent}% • " +
+                                        screenWatchState.liveObservations.take(2).joinToString(" • "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    appContext.startService(
+                                        ScreenCaptureService.createStopAndAnalyzeIntent(appContext)
+                                    )
+                                },
+                                modifier = Modifier.testTag("banner_analyze_screen_button")
+                            ) {
+                                Text(
+                                    text = "Analyze",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = CyanPulse
+                                )
                             }
                         }
                     }
@@ -603,7 +695,7 @@ fun VeriSenseApp(
                         onQuestionChange = viewModel::updateQuestionText,
                         onStartCalibration = viewModel::startCalibration,
                         onStartScan = viewModel::startLiveScan,
-                        onStopAndAnalyze = viewModel::stopScanAndAnalyze,
+                        onStopAndAnalyze = { viewModel.stopScanAndAnalyze() },
                         onCancelPhase = viewModel::cancelActivePhase,
                         modifier = Modifier.weight(1f)
                     )
@@ -614,6 +706,7 @@ fun VeriSenseApp(
                         onClearVideo = viewModel::clearImportedVideo,
                         onQuestionContextChange = viewModel::updateVideoQuestionContext,
                         onAnalyzeVideo = viewModel::analyzeImportedVideo,
+                        screenWatchState = screenWatchState,
                         modifier = Modifier.weight(1f)
                     )
 
@@ -625,6 +718,8 @@ fun VeriSenseApp(
                         onOpenInvestigations = { viewModel.selectTab(AppTab.INVESTIGATIONS) },
                         onDismissStatusMessage = viewModel::clearInvestigationStatusMessage,
                         onNavigateToScanner = { viewModel.selectTab(AppTab.SCANNER) },
+                        onSubmitAiCorrection = viewModel::submitAiCorrection,
+                        onDeleteLearnedRule = viewModel::deleteLearnedRule,
                         modifier = Modifier.weight(1f)
                     )
 
