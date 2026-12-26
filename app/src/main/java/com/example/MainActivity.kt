@@ -76,6 +76,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.audio.JarvisVoiceBriefingEngine
 import com.example.firebase.AiMemoryRepository
+import com.example.firebase.FaceDatabaseRepository
 import com.example.firebase.InvestigationRepository
 import com.example.firebase.ScanReportRepository
 import com.example.firebase.configureAppCheck
@@ -180,6 +181,7 @@ fun VeriSenseRoot() {
                             reportRepository = ScanReportRepository(context.applicationContext),
                             investigationRepository = InvestigationRepository(context.applicationContext),
                             aiMemoryRepository = AiMemoryRepository(context.applicationContext),
+                            faceDatabaseRepository = FaceDatabaseRepository(context.applicationContext),
                             evidenceMediaStore = EvidenceMediaStore(context.applicationContext),
                             voiceBriefingSpeaker = JarvisVoiceBriefingEngine(context.applicationContext),
                             subjectDossierStore = SubjectDossierStore(context.applicationContext),
@@ -196,7 +198,11 @@ fun VeriSenseRoot() {
                             initialSoundEnabled = prefs.getSoundEnabled(),
                             onSaveSoundEnabled = prefs::setSoundEnabled,
                             initialVoiceBriefingsEnabled = prefs.getVoiceBriefingsEnabled(),
-                            onSaveVoiceBriefingsEnabled = prefs::setVoiceBriefingsEnabled
+                            onSaveVoiceBriefingsEnabled = prefs::setVoiceBriefingsEnabled,
+                            initialFaceProfiles = prefs.getEnrolledFaceProfiles(),
+                            onSaveFaceProfiles = prefs::saveEnrolledFaceProfiles,
+                            initialLiveFaceAutoMatch = prefs.getLiveFaceAutoMatchEnabled(),
+                            onSaveLiveFaceAutoMatch = prefs::setLiveFaceAutoMatchEnabled
                         )
                     }
                 }
@@ -228,6 +234,7 @@ fun VeriSenseRoot() {
                         VeriSenseViewModel(
                             reportRepository = null,
                             aiMemoryRepository = null,
+                            faceDatabaseRepository = null,
                             evidenceMediaStore = EvidenceMediaStore(context.applicationContext),
                             voiceBriefingSpeaker = JarvisVoiceBriefingEngine(context.applicationContext),
                             subjectDossierStore = SubjectDossierStore(context.applicationContext),
@@ -244,7 +251,11 @@ fun VeriSenseRoot() {
                             initialSoundEnabled = prefs.getSoundEnabled(),
                             onSaveSoundEnabled = prefs::setSoundEnabled,
                             initialVoiceBriefingsEnabled = prefs.getVoiceBriefingsEnabled(),
-                            onSaveVoiceBriefingsEnabled = prefs::setVoiceBriefingsEnabled
+                            onSaveVoiceBriefingsEnabled = prefs::setVoiceBriefingsEnabled,
+                            initialFaceProfiles = prefs.getEnrolledFaceProfiles(),
+                            onSaveFaceProfiles = prefs::saveEnrolledFaceProfiles,
+                            initialLiveFaceAutoMatch = prefs.getLiveFaceAutoMatchEnabled(),
+                            onSaveLiveFaceAutoMatch = prefs::setLiveFaceAutoMatchEnabled
                         )
                     }
                 }
@@ -843,6 +854,24 @@ fun VeriSenseApp(
                         onPinCandidateToFeed = viewModel::pinCandidateToLiveFeed,
                         onClearPinnedSubject = viewModel::clearActiveIdentifiedSubject,
                         onOpenLiveFeed = { viewModel.selectTab(AppTab.SCANNER) },
+                        onRunFaceDbSearch = { viewModel.runFaceDatabaseSearch() },
+                        onEnrollFaceProfile = { name, role, org, handle, notes ->
+                            viewModel.enrollFaceProfile(
+                                fullName = name,
+                                roleOrTitle = role,
+                                organization = org,
+                                primaryHandle = handle,
+                                notes = notes
+                            )
+                        },
+                        onDeleteFaceProfile = viewModel::deleteFaceProfile,
+                        onPinEnrolledFace = { profile, pct ->
+                            viewModel.pinEnrolledFaceToLiveFeed(profile, matchPercent = pct)
+                        },
+                        onCrossCheckFaceInSocial = viewModel::crossCheckFaceMatchInSocialLookup,
+                        onToggleLiveFaceAutoMatch = viewModel::toggleLiveFaceAutoMatch,
+                        onCaptureLiveCameraFace = viewModel::captureLiveCameraFaceForLookup,
+                        onDismissFaceDbStatus = viewModel::clearFaceDbStatusMessage,
                         modifier = Modifier.weight(1f)
                     )
 

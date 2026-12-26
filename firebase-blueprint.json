@@ -305,6 +305,82 @@
         "category",
         "createdAt"
       ]
+    },
+    "FaceProfile": {
+      "title": "FaceProfile",
+      "description": "An enrolled facial recognition biometric template (128-dim L2-normalized faceprint vector) owned privately by the signed-in user for database search and live HUD identification.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase Auth UID of the database owner."
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Enrolled subject full name or identifier (1 to 100 chars)."
+        },
+        "roleOrTitle": {
+          "type": "string",
+          "description": "Subject role, title, or relationship (0 to 120 chars)."
+        },
+        "organization": {
+          "type": "string",
+          "description": "Optional organization or affiliation (0 to 100 chars)."
+        },
+        "primaryHandle": {
+          "type": "string",
+          "description": "Optional social media handle or alias (0 to 80 chars)."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Investigator reference notes for this subject (0 to 1000 chars)."
+        },
+        "sourceLabel": {
+          "type": "string",
+          "description": "Origin of the enrolled face sample such as Camera Capture or Photo Import."
+        },
+        "snapshotFileName": {
+          "type": "string",
+          "description": "Optional app-private local face crop thumbnail filename."
+        },
+        "faceEmbedding": {
+          "type": "array",
+          "description": "128-dimensional L2-normalized facial geometry and photometric descriptor vector."
+        },
+        "embeddingVersion": {
+          "type": "integer",
+          "description": "Faceprint descriptor algorithm version."
+        },
+        "sampleCount": {
+          "type": "integer",
+          "description": "Number of enrolled face angle samples fused into this faceprint (1 to 20)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the subject was first enrolled."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the subject profile or faceprint was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "fullName",
+        "roleOrTitle",
+        "organization",
+        "primaryHandle",
+        "notes",
+        "sourceLabel",
+        "snapshotFileName",
+        "faceEmbedding",
+        "embeddingVersion",
+        "sampleCount",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -325,6 +401,12 @@
         "$ref": "#/entities/AiMemoryRule"
       },
       "description": "Per-user private AI learned lessons and mistake corrections."
+    },
+    "/users/{userId}/faceProfiles/{profileId}": {
+      "schema": {
+        "$ref": "#/entities/FaceProfile"
+      },
+      "description": "Per-user private enrolled facial recognition templates for database search."
     }
   }
 }

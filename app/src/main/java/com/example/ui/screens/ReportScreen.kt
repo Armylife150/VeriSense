@@ -480,7 +480,8 @@ private fun ReportDetailContent(
             }
         }
 
-        if (!pdfExportFeedback.isNullOrBlank()) {
+        val feedbackText = pdfExportFeedback
+        if (!feedbackText.isNullOrBlank()) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -490,7 +491,7 @@ private fun ReportDetailContent(
                 border = BorderStroke(1.dp, CyanPulse.copy(alpha = 0.5f))
             ) {
                 Text(
-                    text = pdfExportFeedback!!,
+                    text = feedbackText,
                     style = MaterialTheme.typography.bodySmall,
                     color = CyanPulse,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)

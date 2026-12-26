@@ -482,7 +482,8 @@ class LocalAiCoPilot {
         modelName: String,
         prompt: String
     ): String {
-        val conn = (URL(endpointUrl).openConnection() as HttpURLConnection).apply {
+        val conn = (URL(endpointUrl).openConnection() as? HttpURLConnection
+            ?: throw IllegalStateException("Local AI endpoint must be an HTTP or HTTPS URL.")).apply {
             requestMethod = "POST"
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS

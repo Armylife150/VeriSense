@@ -48,8 +48,12 @@ import com.example.model.AiFeedbackRule
 import com.example.model.AiReportUiState
 import com.example.model.BaselineProfile
 import com.example.model.DetailedLogEntry
+import com.example.model.EnrolledFaceProfile
 import com.example.model.EvidenceMediaType
 import com.example.model.EyeTelemetry
+import com.example.model.FaceMatchCandidate
+import com.example.model.FaceSearchResult
+import com.example.model.FaceSearchUiState
 import com.example.model.FaceTraceContours
 import com.example.model.FacialMicroTelemetry
 import com.example.model.InvestigationStatus
@@ -69,7 +73,10 @@ import com.example.model.VideoScanPayload
 import com.example.model.VoiceBreathTelemetry
 import com.example.sensors.AppPreferences
 import com.example.sensors.EvidenceMediaStore
+import com.example.sensors.FACE_EMBEDDING_DIM
+import com.example.sensors.FACE_HIGH_MATCH_THRESHOLD
 import com.example.sensors.FacialOcularAnalyzer
+import com.example.sensors.FacialRecognitionEngine
 import com.example.sensors.ForensicPdfExporter
 import com.example.sensors.ScreenCaptureLiveState
 import com.example.sensors.ScreenCaptureService
@@ -3116,5 +3123,379 @@ class VeriSenseAccuracyAndSecurityTest {
         assertNotNull("Dossier must exist after concurrent writes", saved)
         assertEquals("All 20 concurrent session recordings must be counted without lost updates", 20, saved!!.scanCount)
         store.clearAll()
+    }
+
+    private fun unitFaceEmbedding(seed: Int): List<Float> {
+        val raw = FloatArray(FACE_EMBEDDING_DIM) { idx ->
+            kotlin.math.sin((idx + 1) * (seed + 1) * 0.37).toFloat()
+        }
+        return FacialRecognitionEngine.l2Normalize(raw).toList()
+    }
+
+    @Test
+    fun `facial recognition engine math verifies L2 normalization cosine similarity multi-angle blending and ranked database search`() {
+        val geoA = FloatArray(64) { i -> kotlin.math.sin((i + 1) * 0.23).toFloat() }
+        val photoA = FloatArray(64) { i -> kotlin.math.cos((i + 1) * 0.41).toFloat() }
+        val fusedA = FacialRecognitionEngine.fuseAndNormalize(geoA, photoA)
+        assertEquals(FACE_EMBEDDING_DIM, fusedA.size)
+        val normSq = fusedA.sumOf { it.toDouble() * it.toDouble() }
+        assertTrue("Fused faceprint must have unit L2 norm (was $normSq)", abs(normSq - 1.0) < 1e-3)
+
+        val selfSim = FacialRecognitionEngine.cosineSimilarity(fusedA, fusedA)
+        assertTrue("Identical faceprint similarity must be ~1.0 (was $selfSim)", selfSim > 0.999f)
+
+        val distinctB = unitFaceEmbedding(seed = 17)
+        val distinctC = unitFaceEmbedding(seed = 43)
+        val crossSim = FacialRecognitionEngine.cosineSimilarity(fusedA, distinctB)
+        assertTrue("Distinct synthetic faceprints must not collide (sim=$crossSim)", crossSim < FACE_HIGH_MATCH_THRESHOLD)
+
+        // Multi-angle blending moves template toward the new sample while keeping unit norm
+        val slightVariation = FacialRecognitionEngine.l2Normalize(
+            FloatArray(FACE_EMBEDDING_DIM) { i -> fusedA[i] * 0.92f + distinctB[i] * 0.08f }
+        ).toList()
+        val blended = FacialRecognitionEngine.blendEmbeddings(fusedA, existingSamples = 1, newSample = slightVariation)
+        assertEquals(FACE_EMBEDDING_DIM, blended.size)
+        assertTrue(
+            "Blended template must retain high similarity to original angle",
+            FacialRecognitionEngine.cosineSimilarity(blended, fusedA) > 0.98f
+        )
+
+        val db = listOf(
+            EnrolledFaceProfile(id = "p_b", fullName = "Subject Bravo", faceEmbedding = distinctB),
+            EnrolledFaceProfile(id = "p_a", fullName = "Subject Alpha", faceEmbedding = fusedA),
+            EnrolledFaceProfile(id = "p_c", fullName = "Subject Charlie", faceEmbedding = distinctC)
+        )
+        val matches = FacialRecognitionEngine.searchDatabase(slightVariation, db)
+        assertTrue("Search must return top match above threshold", matches.isNotEmpty())
+        assertEquals("Subject Alpha must rank #1", "p_a", matches.first().profile.id)
+        assertTrue("Top match must be classified as strong match", matches.first().isStrongMatch)
+        assertTrue("Top match percent must be >= 95", matches.first().matchPercent >= 95)
+    }
+
+    @Test
+    fun `app preferences persists and restores enrolled 128-dim face profiles and live auto-match toggle safely`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = AppPreferences(context)
+        val vec = unitFaceEmbedding(seed = 5)
+        val profile = EnrolledFaceProfile(
+            id = "face_001",
+            fullName = "Elena Vance",
+            roleOrTitle = "Chief Counsel",
+            organization = "Apex Labs",
+            primaryHandle = "@evance",
+            notes = "Keynote interview witness",
+            sourceLabel = "Live Camera",
+            snapshotFileName = "img_sample01.jpg",
+            faceEmbedding = vec,
+            sampleCount = 3
+        )
+        prefs.saveEnrolledFaceProfiles(listOf(profile))
+        prefs.setLiveFaceAutoMatchEnabled(false)
+
+        val restored = prefs.getEnrolledFaceProfiles()
+        assertEquals(1, restored.size)
+        assertEquals("Elena Vance", restored.first().fullName)
+        assertEquals(3, restored.first().sampleCount)
+        assertEquals(FACE_EMBEDDING_DIM, restored.first().faceEmbedding.size)
+        assertTrue(
+            "Restored embedding must match original vector",
+            FacialRecognitionEngine.cosineSimilarity(vec, restored.first().faceEmbedding) > 0.999f
+        )
+        assertFalse("Live auto-match toggle must persist false", prefs.getLiveFaceAutoMatchEnabled())
+
+        // Clean up prefs
+        prefs.saveEnrolledFaceProfiles(emptyList())
+        prefs.setLiveFaceAutoMatchEnabled(true)
+    }
+
+    @Test
+    fun `viewmodel face database enrollment multi-angle blending live camera auto-recognition lock and deletion work end to end`() = runTest {
+        ScreenCaptureStateHolder.setIdentifiedSubject(null)
+        val savedMirrors = mutableListOf<List<EnrolledFaceProfile>>()
+        val announcedTargets = mutableListOf<String>()
+        val fakeVoice = object : VoiceBriefingSpeaker {
+            override var isEnabled: Boolean = true
+            override fun speak(text: String, urgent: Boolean, force: Boolean) = Unit
+            override fun announceTargetLock(subjectName: String, roleOrTitle: String) {
+                announcedTargets.add(subjectName)
+            }
+            override fun announceDeceptionSpike(liePercent: Int, primaryCue: String) = Unit
+            override fun announceVerdictBriefing(report: AiCueAnalysisReport, subjectName: String?, force: Boolean) = Unit
+            override fun previewBriefing() = Unit
+            override fun stop() = Unit
+            override fun release() = Unit
+        }
+        val noOpSound = object : SoundPlayer {
+            override var isEnabled: Boolean = false
+            override fun setTheme(theme: AppThemeStyle) = Unit
+            override fun play(effect: MechaSoundEffect) = Unit
+            override fun release() = Unit
+        }
+        val vm = VeriSenseViewModel(
+            reportRepository = null,
+            faceDatabaseRepository = null,
+            soundPlayer = noOpSound,
+            voiceBriefingSpeaker = fakeVoice,
+            onSaveFaceProfiles = { savedMirrors.add(it) }
+        )
+
+        val vec1 = unitFaceEmbedding(seed = 11)
+        val vec2 = FacialRecognitionEngine.l2Normalize(
+            FloatArray(FACE_EMBEDDING_DIM) { i -> vec1[i] * 0.96f + unitFaceEmbedding(seed = 29)[i] * 0.04f }
+        ).toList()
+
+        // 1. Enroll initial subject
+        vm.enrollFaceProfileFromEmbedding(
+            fullName = "Marcus Sterling",
+            roleOrTitle = "VP Finance",
+            organization = "Meridian Corp",
+            primaryHandle = "@msterling",
+            embedding = vec1
+        )
+        assertEquals(1, vm.uiState.value.enrolledFaceProfiles.size)
+        assertEquals(1, vm.uiState.value.enrolledFaceProfiles.first().sampleCount)
+        assertTrue("Live camera face recognition must auto-enable once faces are enrolled", vm.facialAnalyzer.enableLiveFaceRecognition)
+
+        // 2. Enroll second angle under same name -> blends template & increments sampleCount
+        vm.enrollFaceProfileFromEmbedding(
+            fullName = "marcus sterling",
+            roleOrTitle = "",
+            organization = "",
+            primaryHandle = "",
+            embedding = vec2
+        )
+        assertEquals("Duplicate name must merge instead of duplicating", 1, vm.uiState.value.enrolledFaceProfiles.size)
+        assertEquals(2, vm.uiState.value.enrolledFaceProfiles.first().sampleCount)
+        assertEquals("Existing role must be preserved when second sample leaves it blank", "VP Finance", vm.uiState.value.enrolledFaceProfiles.first().roleOrTitle)
+
+        // 3. Clear pinned subject, then feed live camera faceprint -> must auto-lock Flock-ID plate!
+        vm.clearActiveIdentifiedSubject()
+        assertNull(vm.uiState.value.activeIdentifiedSubject)
+        vm.onVisionOutput(
+            VisionFrameOutput(
+                eyeTelemetry = EyeTelemetry(faceDetected = true),
+                facialTelemetry = FacialMicroTelemetry(),
+                liveFaceEmbedding = vec1
+            )
+        )
+        val locked = vm.uiState.value.activeIdentifiedSubject
+        assertNotNull("Live camera matching faceprint must auto-lock activeIdentifiedSubject", locked)
+        assertEquals("Marcus Sterling", locked!!.fullName)
+        assertTrue("Flock-ID source must indicate Face DB match", locked.sourcePlatform.startsWith("Face DB"))
+        assertTrue("Voice briefing must announce target lock", announcedTargets.contains("Marcus Sterling"))
+
+        // 4. Cross-check in social lookup pre-fills query
+        vm.crossCheckFaceMatchInSocialLookup(vm.uiState.value.enrolledFaceProfiles.first())
+        assertTrue(vm.uiState.value.personLookupQuery.contains("Marcus Sterling"))
+
+        // 5. Delete profile disables live recognition when DB becomes empty
+        val idToDelete = vm.uiState.value.enrolledFaceProfiles.first().id
+        vm.deleteFaceProfile(idToDelete)
+        assertTrue(vm.uiState.value.enrolledFaceProfiles.isEmpty())
+        assertFalse("Live face recognition must disable when face DB is empty", vm.facialAnalyzer.enableLiveFaceRecognition)
+        ScreenCaptureStateHolder.setIdentifiedSubject(null)
+    }
+
+    @Test
+    fun `person lookup screen renders face database search vault enroll dialog and switches cleanly to social intel`() {
+        val sampleBmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        val enrolled = EnrolledFaceProfile(
+            id = "fp_1",
+            fullName = "Dr. Aria Chen",
+            roleOrTitle = "Security Researcher",
+            organization = "CipherNet",
+            primaryHandle = "@ariachen",
+            faceEmbedding = unitFaceEmbedding(seed = 3),
+            sampleCount = 2
+        )
+        val matchResult = FaceSearchResult(
+            querySummary = "Strong biometric lock: Dr. Aria Chen (96% similarity).",
+            faceDetected = true,
+            qualityScore = 92,
+            poseNote = "High-clarity frontal face lock",
+            searchedCount = 1,
+            matches = listOf(
+                FaceMatchCandidate(
+                    profile = enrolled,
+                    similarity = 0.96f,
+                    matchPercent = 96,
+                    confidenceBand = "High Biometric Match",
+                    isStrongMatch = true
+                )
+            )
+        )
+
+        var searchedFaceDb = false
+        var enrolledSubmittedName = ""
+        var toggledAuto = false
+        var pinnedProfileName = ""
+        var crossCheckedName = ""
+        var deletedId = ""
+
+        composeRule.setContent {
+            Box(modifier = Modifier.size(390.dp, 820.dp)) {
+                PersonLookupScreen(
+                    uiState = VeriSenseUiState(
+                        personLookupFrame = sampleBmp,
+                        enrolledFaceProfiles = listOf(enrolled),
+                        faceSearchState = FaceSearchUiState.Success(matchResult),
+                        liveFaceAutoMatchEnabled = true
+                    ),
+                    onQueryChange = {},
+                    onSelectPlatform = {},
+                    onAttachReferenceFrame = {},
+                    onClearReferenceFrame = {},
+                    onRunLookup = {},
+                    onPrefillFromLatestReport = {},
+                    onPinCandidateToFeed = {},
+                    onClearPinnedSubject = {},
+                    onOpenLiveFeed = {},
+                    onRunFaceDbSearch = { searchedFaceDb = true },
+                    onEnrollFaceProfile = { name, _, _, _, _ -> enrolledSubmittedName = name },
+                    onDeleteFaceProfile = { deletedId = it },
+                    onPinEnrolledFace = { p, _ -> pinnedProfileName = p.fullName },
+                    onCrossCheckFaceInSocial = { crossCheckedName = it.fullName },
+                    onToggleLiveFaceAutoMatch = { toggledAuto = true }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Default mode opens in Face DB Search when face profiles / face search results exist
+        composeRule.onNodeWithTag("live_face_auto_match_toggle").performScrollTo().performClick()
+        assertTrue("Live auto-match toggle must fire callback", toggledAuto)
+
+        composeRule.onNodeWithTag("run_face_db_search_button").performScrollTo().performClick()
+        assertTrue("Search Face DB button must fire callback", searchedFaceDb)
+
+        composeRule.onNodeWithTag("face_db_match_card_0").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("pin_face_match_button_0").performScrollTo().performClick()
+        assertEquals("Dr. Aria Chen", pinnedProfileName)
+
+        // Open Enroll dialog, enter name, confirm
+        composeRule.onNodeWithTag("open_enroll_face_dialog_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("enroll_face_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("enroll_face_name_input").performTextInput("Devon Brooks")
+        composeRule.onNodeWithTag("confirm_enroll_face_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals("Devon Brooks", enrolledSubmittedName)
+
+        // Delete button inside enrolled vault works
+        composeRule.onNodeWithTag("vault_delete_face_button_0").performScrollTo().performClick()
+        assertEquals("fp_1", deletedId)
+
+        // Cross-check Social Intel switches smoothly to AI Social & Web mode
+        composeRule.onNodeWithTag("cross_check_social_match_button_0").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals("Dr. Aria Chen", crossCheckedName)
+        composeRule.onNodeWithTag("run_person_lookup_button").performScrollTo().assertIsDisplayed()
+
+        sampleBmp.recycle()
+    }
+
+    @Test
+    fun `facial recognition runs automatically on app start interview start and recording analysis`() = runTest {
+        ScreenCaptureStateHolder.setIdentifiedSubject(null)
+        val enrolledVec = unitFaceEmbedding(seed = 21)
+        val enrolledProfile = EnrolledFaceProfile(
+            id = "auto_fp_1",
+            fullName = "Jordan Mercer",
+            roleOrTitle = "Lead Witness",
+            organization = "Metro Transit",
+            faceEmbedding = enrolledVec,
+            sampleCount = 2
+        )
+        val fakeEngine = object : FacialRecognitionEngine() {
+            override suspend fun extractFaceprintFromBitmap(sourceBitmap: Bitmap): com.example.sensors.FaceprintExtraction {
+                return com.example.sensors.FaceprintExtraction(
+                    embedding = enrolledVec,
+                    alignedThumbnail = null,
+                    qualityScore = 95,
+                    poseNote = "Frontal",
+                    faceCount = 1
+                )
+            }
+        }
+        val receivedDossierName = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val fakeAiRepo = object : VeriSenseAiRepository() {
+            override suspend fun analyzeImportedVideo(
+                payload: VideoScanPayload,
+                learnedRules: List<AiFeedbackRule>,
+                localCoPilotOpinion: LocalAiSecondOpinion?,
+                subjectDossier: SubjectDossierProfile?,
+                onProgress: (String) -> Unit
+            ): AiCueAnalysisReport {
+                receivedDossierName.set(ScreenCaptureStateHolder.identifiedSubject.value?.fullName)
+                return buildSampleReport(id = "rec_auto_1", question = payload.questionContext)
+            }
+        }
+        val noOpSound = object : SoundPlayer {
+            override var isEnabled: Boolean = false
+            override fun setTheme(theme: AppThemeStyle) = Unit
+            override fun play(effect: MechaSoundEffect) = Unit
+            override fun release() = Unit
+        }
+        val vm = VeriSenseViewModel(
+            aiRepository = fakeAiRepo,
+            reportRepository = null,
+            facialRecognitionEngine = fakeEngine,
+            soundPlayer = noOpSound,
+            initialFaceProfiles = listOf(enrolledProfile),
+            initialLiveFaceAutoMatch = true
+        )
+
+        // 1. On app start: live facial recognition is automatically enabled
+        assertTrue("Facial recognition must auto-enable on app start when profiles exist", vm.facialAnalyzer.enableLiveFaceRecognition)
+
+        // 2. Starting calibration or live interview keeps auto-recognition armed
+        vm.startCalibration()
+        assertTrue(vm.facialAnalyzer.enableLiveFaceRecognition)
+        vm.cancelActivePhase()
+        vm.startLiveScan()
+        assertTrue(vm.facialAnalyzer.enableLiveFaceRecognition)
+        vm.cancelActivePhase()
+
+        // 3. Analyzing a recorded/screen-captured video automatically recognizes enrolled subject BEFORE Gemini runs
+        val keyframe = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        val metadata = com.example.model.VideoImportMetadata(
+            uri = Uri.parse("content://verisense/test.mp4"),
+            displayName = "Interview Recording",
+            mimeType = "video/mp4",
+            durationMs = 15_000L,
+            sizeBytes = 1024L,
+            width = 64,
+            height = 64,
+            thumbnail = keyframe,
+            supportsFullVideoUpload = false
+        )
+        val payload = VideoScanPayload(
+            metadata = metadata,
+            questionContext = "Where were you at midnight?",
+            inlineVideoBytes = null,
+            sampledKeyframes = listOf(keyframe),
+            binocularEyeCrops = emptyList(),
+            facesDetectedFrames = 9,
+            totalSampledFrames = 10,
+            baselinePupilRatio = 0.25f,
+            peakPupilDeltaPercent = 8f,
+            peakBrowTension = 0.5f,
+            peakLipCompression = 0.6f,
+            peakMouthAsymmetry = 0.1f,
+            gazeZonesObserved = listOf("Center"),
+            avgHeadMicroTremor = 0.2f,
+            maxHeadYawDeg = 6f,
+            observedCues = listOf("Brief gaze shift")
+        )
+        vm.analyzeScreenCapturePayload(payload)
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (receivedDossierName.get() == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(25L)
+        }
+        assertEquals("Recording analysis must auto-lock Jordan Mercer before Gemini evaluation", "Jordan Mercer", receivedDossierName.get())
+        assertEquals("Jordan Mercer", vm.uiState.value.activeIdentifiedSubject?.fullName)
+
+        keyframe.recycle()
+        ScreenCaptureStateHolder.setIdentifiedSubject(null)
     }
 }

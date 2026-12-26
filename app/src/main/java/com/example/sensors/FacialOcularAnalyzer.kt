@@ -34,7 +34,8 @@ data class VisionFrameOutput(
     val facialTelemetry: FacialMicroTelemetry,
     val capturedFaceBitmap: Bitmap? = null,
     val capturedEyeStripBitmap: Bitmap? = null,
-    val capturedMouthCropBitmap: Bitmap? = null
+    val capturedMouthCropBitmap: Bitmap? = null,
+    val liveFaceEmbedding: List<Float>? = null
 )
 
 class FacialOcularAnalyzer(
@@ -71,6 +72,16 @@ class FacialOcularAnalyzer(
     @Volatile
     private var captureNextLipOnly: Boolean = false
 
+    @Volatile
+    private var captureNextFaceOnly: Boolean = false
+
+    @Volatile
+    var enableLiveFaceRecognition: Boolean = false
+
+    private val faceRecognitionEngine = FacialRecognitionEngine()
+    @Volatile
+    private var lastFaceEmbeddingAtMs = 0L
+
     // Rolling blink, saccade, head tremor, lip articulation, and optical breathing state
     private val counterLock = Any()
     private var wasBlinking = false
@@ -104,6 +115,18 @@ class FacialOcularAnalyzer(
 
     fun requestLipFrameCapture() {
         captureNextLipOnly = true
+    }
+
+    fun requestFaceFrameCapture() {
+        captureNextFaceOnly = true
+    }
+
+    /**
+     * Resets the live faceprint throttle so the very next detected camera frame runs
+     * facial recognition immediately (used on app start, calibration, and live interview start).
+     */
+    fun requestImmediateFaceMatch() {
+        lastFaceEmbeddingAtMs = 0L
     }
 
     fun resetWindowCounters() {
@@ -154,7 +177,8 @@ class FacialOcularAnalyzer(
 
             val needSnapshot = captureNextKeyframes
             val needLipCrop = captureNextLipOnly
-            val needUv = needSnapshot || needLipCrop
+            val needFaceOnly = captureNextFaceOnly
+            val needUv = needSnapshot || needLipCrop || needFaceOnly
             val uBytes = if (needUv && imageProxy.planes.size > 1) bufferToByteArray(imageProxy.planes[1].buffer) else null
             val vBytes = if (needUv && imageProxy.planes.size > 2) bufferToByteArray(imageProxy.planes[2].buffer) else null
             val uvRowStride = if (imageProxy.planes.size > 1) imageProxy.planes[1].rowStride else 0
@@ -187,13 +211,17 @@ class FacialOcularAnalyzer(
                             uvRowStride = uvRowStride,
                             uvPixelStride = uvPixelStride,
                             shouldCaptureSnapshots = needSnapshot,
-                            shouldCaptureLipCrop = needLipCrop || needSnapshot
+                            shouldCaptureLipCrop = needLipCrop || needSnapshot,
+                            shouldCaptureFaceOnly = needFaceOnly
                         )
                         if (needSnapshot && output.capturedFaceBitmap != null) {
                             captureNextKeyframes = false
                         }
                         if (needLipCrop && output.capturedMouthCropBitmap != null) {
                             captureNextLipOnly = false
+                        }
+                        if (needFaceOnly && output.capturedFaceBitmap != null) {
+                            captureNextFaceOnly = false
                         }
                         onFrameAnalyzed(output)
                     }
@@ -230,7 +258,8 @@ class FacialOcularAnalyzer(
         uvRowStride: Int,
         uvPixelStride: Int,
         shouldCaptureSnapshots: Boolean,
-        shouldCaptureLipCrop: Boolean
+        shouldCaptureLipCrop: Boolean,
+        shouldCaptureFaceOnly: Boolean
     ): VisionFrameOutput {
         val nowMs = System.currentTimeMillis()
         val fw = uprightW.toFloat().coerceAtLeast(1f)
@@ -317,8 +346,6 @@ class FacialOcularAnalyzer(
             prevFrameTimeMs = nowMs
 
             // Blink rate tracking
-            val leftOpen = face.leftEyeOpenProbability ?: 0.85f
-            val rightOpen = face.rightEyeOpenProbability ?: 0.85f
             val avgEyeOpen = (leftOpen + rightOpen) / 2f
             if (!wasBlinking && avgEyeOpen < 0.30f) {
                 wasBlinking = true
@@ -387,7 +414,7 @@ class FacialOcularAnalyzer(
         var faceBitmap: Bitmap? = null
         var eyeStripBitmap: Bitmap? = null
         var mouthCropBitmap: Bitmap? = null
-        if (shouldCaptureSnapshots && uBytes != null && vBytes != null) {
+        if ((shouldCaptureSnapshots || shouldCaptureFaceOnly) && uBytes != null && vBytes != null) {
             val paddedFaceRect = expandRect(face.boundingBox, 0.18f, uprightW, uprightH)
             faceBitmap = cropUprightRgbBitmap(
                 rect = paddedFaceRect,
@@ -404,7 +431,7 @@ class FacialOcularAnalyzer(
                 uvPixelStride = uvPixelStride
             )
 
-            if (leftEyeRectPx != null && rightEyeRectPx != null) {
+            if (shouldCaptureSnapshots && leftEyeRectPx != null && rightEyeRectPx != null) {
                 val combinedEyes = Rect(
                     min(leftEyeRectPx.left, rightEyeRectPx.left),
                     min(leftEyeRectPx.top, rightEyeRectPx.top),
@@ -514,12 +541,31 @@ class FacialOcularAnalyzer(
             activeMicroCues = activeCues
         )
 
+        val liveEmbedding = if (enableLiveFaceRecognition && (nowMs - lastFaceEmbeddingAtMs >= 1_200L)) {
+            faceRecognitionEngine.extractFaceprintFromLiveLuma(
+                face = face,
+                uprightW = uprightW,
+                uprightH = uprightH,
+                rawW = rawW,
+                rawH = rawH,
+                rotation = rotation,
+                yBytes = yBytes,
+                yRowStride = yRowStride,
+                yPixelStride = yPixelStride
+            )?.also {
+                lastFaceEmbeddingAtMs = nowMs
+            }
+        } else {
+            null
+        }
+
         return VisionFrameOutput(
             eyeTelemetry = eyeTelemetry,
             facialTelemetry = facialTelemetry,
             capturedFaceBitmap = faceBitmap,
             capturedEyeStripBitmap = eyeStripBitmap,
-            capturedMouthCropBitmap = mouthCropBitmap
+            capturedMouthCropBitmap = mouthCropBitmap,
+            liveFaceEmbedding = liveEmbedding
         )
     }
 

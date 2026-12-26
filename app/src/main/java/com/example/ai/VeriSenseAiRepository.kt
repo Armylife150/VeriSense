@@ -751,7 +751,7 @@ open class VeriSenseAiRepository {
         }
     }
 
-    suspend fun analyzeImportedVideo(
+    open suspend fun analyzeImportedVideo(
         payload: com.example.model.VideoScanPayload,
         learnedRules: List<AiFeedbackRule> = emptyList(),
         localCoPilotOpinion: LocalAiSecondOpinion? = null,

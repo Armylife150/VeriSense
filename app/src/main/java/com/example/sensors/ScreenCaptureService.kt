@@ -143,8 +143,12 @@ class ScreenCaptureService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val videoAnalyzer = VideoFileAnalyzer()
+    private val faceRecognitionEngine = FacialRecognitionEngine()
     private val isStopping = AtomicBoolean(false)
     private val isProcessingFrame = AtomicBoolean(false)
+    private var enrolledFaceProfiles: List<com.example.model.EnrolledFaceProfile> = emptyList()
+    private var liveFaceAutoMatchEnabled: Boolean = true
+    private var lastScreenFaceMatchMs: Long = 0L
 
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -285,8 +289,8 @@ class ScreenCaptureService : Service() {
         }
 
         try {
-            val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            val projection = mgr.getMediaProjection(resultCode, resultData)
+            val mgr = getSystemService(MediaProjectionManager::class.java)
+            val projection = mgr?.getMediaProjection(resultCode, resultData)
             if (projection == null) {
                 ScreenCaptureStateHolder.reset("Screen capture session could not be created.")
                 stopSelf()
@@ -301,6 +305,15 @@ class ScreenCaptureService : Service() {
             val scale = min(1f, 720f / max(rawW, rawH).toFloat())
             captureWidth = ((rawW * scale).toInt() / 2 * 2).coerceAtLeast(240)
             captureHeight = ((rawH * scale).toInt() / 2 * 2).coerceAtLeast(320)
+
+            val prefs = AppPreferences(applicationContext)
+            liveFaceAutoMatchEnabled = prefs.getLiveFaceAutoMatchEnabled()
+            enrolledFaceProfiles = if (liveFaceAutoMatchEnabled) {
+                prefs.getEnrolledFaceProfiles()
+            } else {
+                emptyList()
+            }
+            lastScreenFaceMatchMs = 0L
 
             faceDetector = FaceDetection.getClient(
                 FaceDetectorOptions.Builder()
@@ -828,6 +841,31 @@ class ScreenCaptureService : Service() {
             probableOutcome.liePercent >= 34 -> palette.amberArgb
             else -> palette.emeraldArgb
         }
+        // Run throttled on-device facial recognition on live screen speakers (YouTube/News)
+        if (primaryFace != null && liveFaceAutoMatchEnabled && enrolledFaceProfiles.isNotEmpty()) {
+            val nowMatchMs = System.currentTimeMillis()
+            if (nowMatchMs - lastScreenFaceMatchMs >= 1_500L) {
+                lastScreenFaceMatchMs = nowMatchMs
+                val screenEmbedding = faceRecognitionEngine.extractFaceprintFromDetectedFace(
+                    face = primaryFace,
+                    bitmap = frameBitmap
+                )
+                if (screenEmbedding != null) {
+                    val topMatch = FacialRecognitionEngine.searchDatabase(
+                        queryEmbedding = screenEmbedding,
+                        database = enrolledFaceProfiles,
+                        minThreshold = FACE_LIVE_AUTO_LOCK_THRESHOLD,
+                        maxResults = 1
+                    ).firstOrNull()
+                    if (topMatch != null) {
+                        ScreenCaptureStateHolder.setIdentifiedSubject(
+                            topMatch.profile.toActiveIdentifiedSubject(topMatch.matchPercent)
+                        )
+                    }
+                }
+            }
+        }
+
         val identifiedName = ScreenCaptureStateHolder.identifiedSubject.value?.fullName?.trim().orEmpty()
         val annotatedPreview = renderAnnotatedTrackingPreview(
             frameBitmap = frameBitmap,
@@ -1240,7 +1278,7 @@ class ScreenCaptureService : Service() {
     @SuppressLint("ClickableViewAccessibility")
     private fun attachFloatingHudOverlay(): Boolean {
         return try {
-            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val wm = getSystemService(WindowManager::class.java) ?: return false
             windowManager = wm
             val palette = ActiveVeriSenseTheme.palette
 

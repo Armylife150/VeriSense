@@ -661,9 +661,10 @@ internal fun LiveScreenWatchPanel(
                                 .height(152.dp)
                                 .background(ObsidianVoid)
                         ) {
-                            if (livePreviewBitmap != null && !livePreviewBitmap!!.isRecycled) {
+                            val safePreviewBitmap = livePreviewBitmap?.takeIf { !it.isRecycled }
+                            if (safePreviewBitmap != null) {
                                 Image(
-                                    bitmap = livePreviewBitmap!!.asImageBitmap(),
+                                    bitmap = safePreviewBitmap.asImageBitmap(),
                                     contentDescription = "Live preview of who and what the AI is tracking on screen",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()

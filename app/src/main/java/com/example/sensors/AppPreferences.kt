@@ -5,6 +5,7 @@ import androidx.core.content.edit
 import com.example.ai.LocalAiConfig
 import com.example.ai.LocalAiMode
 import com.example.model.AiFeedbackRule
+import com.example.model.EnrolledFaceProfile
 import com.example.ui.theme.AppThemeStyle
 import com.example.viewmodel.MAX_SCAN_DURATION_SEC
 import com.example.viewmodel.MIN_SCAN_DURATION_SEC
@@ -19,6 +20,8 @@ private const val KEY_JARVIS_DEFAULT_MIGRATED = "jarvis_hud_v4_default_migrated"
 private const val KEY_SOUND_ENABLED = "sound_effects_enabled"
 private const val KEY_VOICE_BRIEFINGS_ENABLED = "jarvis_voice_briefings_enabled"
 private const val KEY_SHOW_LIVE_FACE_LABELS = "show_live_face_labels"
+private const val KEY_LIVE_FACE_AUTO_MATCH = "live_face_auto_match_enabled"
+private const val KEY_ENROLLED_FACE_PROFILES_JSON = "enrolled_face_profiles_json"
 private const val KEY_LOCAL_AI_ENABLED = "local_ai_enabled"
 private const val KEY_LOCAL_AI_MODE = "local_ai_mode"
 private const val KEY_LOCAL_AI_ENDPOINT = "local_ai_endpoint"
@@ -26,11 +29,12 @@ private const val KEY_LOCAL_AI_MODEL_NAME = "local_ai_model_name"
 private const val KEY_LOCAL_AI_FILE_NAME = "local_ai_file_name"
 private const val KEY_LOCAL_AI_FILE_URI = "local_ai_file_uri"
 private const val MAX_LOCAL_RULES = 25
+private const val MAX_LOCAL_FACE_PROFILES = 50
 
 /**
  * Lightweight app-private preference store for client-only scanner settings,
  * selected visual/audio theme, optional Local AI Co-Pilot config, and local
- * mirror of user-taught AI calibration lessons.
+ * mirror of user-taught AI calibration lessons and enrolled face profiles.
  */
 class AppPreferences(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -85,6 +89,14 @@ class AppPreferences(context: Context) {
 
     fun setShowLiveFaceLabels(show: Boolean) {
         prefs.edit { putBoolean(KEY_SHOW_LIVE_FACE_LABELS, show) }
+    }
+
+    fun getLiveFaceAutoMatchEnabled(): Boolean {
+        return prefs.getBoolean(KEY_LIVE_FACE_AUTO_MATCH, true)
+    }
+
+    fun setLiveFaceAutoMatchEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_LIVE_FACE_AUTO_MATCH, enabled) }
     }
 
     fun getLocalAiConfig(): LocalAiConfig {
@@ -158,5 +170,75 @@ class AppPreferences(context: Context) {
             )
         }
         prefs.edit { putString(KEY_AI_FEEDBACK_RULES_JSON, arr.toString()) }
+    }
+
+    fun getEnrolledFaceProfiles(): List<EnrolledFaceProfile> {
+        val raw = prefs.getString(KEY_ENROLLED_FACE_PROFILES_JSON, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val fullName = obj.optString("fullName").trim()
+                    val vecArr = obj.optJSONArray("faceEmbedding") ?: continue
+                    if (id.isBlank() || fullName.isBlank() || vecArr.length() != FACE_EMBEDDING_DIM || size >= MAX_LOCAL_FACE_PROFILES) {
+                        continue
+                    }
+                    val embedding = List(FACE_EMBEDDING_DIM) { idx ->
+                        val d = vecArr.optDouble(idx, 0.0)
+                        if (d.isFinite()) d.toFloat().coerceIn(-1f, 1f) else 0f
+                    }
+                    add(
+                        EnrolledFaceProfile(
+                            id = id.take(128),
+                            fullName = fullName.take(100),
+                            roleOrTitle = obj.optString("roleOrTitle").trim().take(120),
+                            organization = obj.optString("organization").trim().take(100),
+                            primaryHandle = obj.optString("primaryHandle").trim().take(80),
+                            notes = obj.optString("notes").trim().take(1000),
+                            sourceLabel = obj.optString("sourceLabel", "Photo Import").trim().ifBlank { "Photo Import" }.take(40),
+                            snapshotFileName = obj.optString("snapshotFileName").trim().take(80),
+                            faceEmbedding = embedding,
+                            embeddingVersion = obj.optInt("embeddingVersion", FACE_EMBEDDING_VERSION).coerceIn(1, 10),
+                            sampleCount = obj.optInt("sampleCount", 1).coerceIn(1, 20),
+                            createdAtMs = obj.optLong("createdAtMs", 0L).coerceAtLeast(0L),
+                            updatedAtMs = obj.optLong("updatedAtMs", 0L).coerceAtLeast(0L)
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveEnrolledFaceProfiles(profiles: List<EnrolledFaceProfile>) {
+        val arr = JSONArray()
+        profiles.take(MAX_LOCAL_FACE_PROFILES).forEach { profile ->
+            if (profile.faceEmbedding.size != FACE_EMBEDDING_DIM) return@forEach
+            val vecArr = JSONArray()
+            profile.faceEmbedding.forEach { v ->
+                vecArr.put(if (v.isFinite()) v.toDouble().coerceIn(-1.0, 1.0) else 0.0)
+            }
+            arr.put(
+                JSONObject().apply {
+                    put("id", profile.id.take(128))
+                    put("fullName", profile.fullName.take(100))
+                    put("roleOrTitle", profile.roleOrTitle.take(120))
+                    put("organization", profile.organization.take(100))
+                    put("primaryHandle", profile.primaryHandle.take(80))
+                    put("notes", profile.notes.take(1000))
+                    put("sourceLabel", profile.sourceLabel.take(40))
+                    put("snapshotFileName", profile.snapshotFileName.take(80))
+                    put("faceEmbedding", vecArr)
+                    put("embeddingVersion", profile.embeddingVersion.coerceIn(1, 10))
+                    put("sampleCount", profile.sampleCount.coerceIn(1, 20))
+                    put("createdAtMs", profile.createdAtMs)
+                    put("updatedAtMs", profile.updatedAtMs)
+                }
+            )
+        }
+        prefs.edit { putString(KEY_ENROLLED_FACE_PROFILES_JSON, arr.toString()) }
     }
 }

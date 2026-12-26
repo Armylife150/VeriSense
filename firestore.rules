@@ -218,5 +218,77 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(ruleId);
     }
+
+    function isValidFaceEmbedding(vec) {
+      return vec is list &&
+        vec.size() == 128 &&
+        vec[0] is number && vec[0] >= -1.0 && vec[0] <= 1.0 &&
+        vec[31] is number && vec[31] >= -1.0 && vec[31] <= 1.0 &&
+        vec[63] is number && vec[63] >= -1.0 && vec[63] <= 1.0 &&
+        vec[95] is number && vec[95] >= -1.0 && vec[95] <= 1.0 &&
+        vec[127] is number && vec[127] >= -1.0 && vec[127] <= 1.0;
+    }
+
+    function isValidFaceProfileCreate() {
+      let d = request.resource.data;
+      return d.keys().hasOnly([
+          'userId', 'fullName', 'roleOrTitle', 'organization', 'primaryHandle',
+          'notes', 'sourceLabel', 'snapshotFileName', 'faceEmbedding',
+          'embeddingVersion', 'sampleCount', 'createdAt', 'updatedAt'
+        ]) &&
+        d.userId == request.auth.uid &&
+        d.fullName is string && d.fullName.size() >= 1 && d.fullName.size() <= 100 &&
+        d.roleOrTitle is string && d.roleOrTitle.size() <= 120 &&
+        d.organization is string && d.organization.size() <= 100 &&
+        d.primaryHandle is string && d.primaryHandle.size() <= 80 &&
+        d.notes is string && d.notes.size() <= 1000 &&
+        d.sourceLabel is string && d.sourceLabel.size() >= 1 && d.sourceLabel.size() <= 40 &&
+        isValidSnapshotFile(d.snapshotFileName) &&
+        isValidFaceEmbedding(d.faceEmbedding) &&
+        d.embeddingVersion is int && d.embeddingVersion >= 1 && d.embeddingVersion <= 10 &&
+        d.sampleCount is int && d.sampleCount >= 1 && d.sampleCount <= 20 &&
+        d.createdAt is timestamp && d.createdAt <= request.time &&
+        d.updatedAt is timestamp && d.updatedAt <= request.time;
+    }
+
+    function isValidFaceProfileUpdate() {
+      let d = request.resource.data;
+      return resource != null &&
+        d.diff(resource.data).affectedKeys().hasOnly([
+          'fullName', 'roleOrTitle', 'organization', 'primaryHandle',
+          'notes', 'snapshotFileName', 'faceEmbedding', 'embeddingVersion',
+          'sampleCount', 'updatedAt'
+        ]) &&
+        d.fullName is string && d.fullName.size() >= 1 && d.fullName.size() <= 100 &&
+        d.roleOrTitle is string && d.roleOrTitle.size() <= 120 &&
+        d.organization is string && d.organization.size() <= 100 &&
+        d.primaryHandle is string && d.primaryHandle.size() <= 80 &&
+        d.notes is string && d.notes.size() <= 1000 &&
+        isValidSnapshotFile(d.snapshotFileName) &&
+        isValidFaceEmbedding(d.faceEmbedding) &&
+        d.embeddingVersion is int && d.embeddingVersion >= 1 && d.embeddingVersion <= 10 &&
+        d.sampleCount is int && d.sampleCount >= 1 && d.sampleCount <= 20 &&
+        d.updatedAt is timestamp && d.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/faceProfiles/{profileId} {
+      allow get: if isSignedIn() && request.auth.uid == userId && isValidId(profileId);
+      allow list: if isSignedIn() &&
+        request.auth.uid == userId &&
+        request.query.limit != null &&
+        request.query.limit <= 50;
+
+      allow create: if isSignedIn() &&
+        request.auth.uid == userId &&
+        isValidId(profileId) &&
+        isValidFaceProfileCreate();
+
+      allow update: if isSignedIn() &&
+        request.auth.uid == userId &&
+        isValidId(profileId) &&
+        isValidFaceProfileUpdate();
+
+      allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(profileId);
+    }
   }
 }

@@ -641,9 +641,10 @@ fun SettingsDialog(
                                                 }
                                             }
                                         }
-                                        if (!modelFileError.isNullOrBlank()) {
+                                        val fileErrorText = modelFileError
+                                        if (!fileErrorText.isNullOrBlank()) {
                                             Text(
-                                                text = modelFileError!!,
+                                                text = fileErrorText,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = CrimsonAlert
                                             )

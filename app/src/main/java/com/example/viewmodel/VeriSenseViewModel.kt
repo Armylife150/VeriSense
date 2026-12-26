@@ -19,6 +19,7 @@ import com.example.audio.MechaSoundEngine
 import com.example.audio.SoundPlayer
 import com.example.audio.VoiceBriefingSpeaker
 import com.example.firebase.AiMemoryRepository
+import com.example.firebase.FaceDatabaseRepository
 import com.example.firebase.InvestigationRepository
 import com.example.firebase.ScanReportRepository
 import com.example.model.ActiveIdentifiedSubject
@@ -26,8 +27,11 @@ import com.example.model.AiCueAnalysisReport
 import com.example.model.AiFeedbackRule
 import com.example.model.AiReportUiState
 import com.example.model.BaselineProfile
+import com.example.model.EnrolledFaceProfile
 import com.example.model.EvidenceMediaType
 import com.example.model.EyeTelemetry
+import com.example.model.FaceSearchResult
+import com.example.model.FaceSearchUiState
 import com.example.model.FacialMicroTelemetry
 import com.example.model.InvestigationStatus
 import com.example.model.LiveTelemetryState
@@ -42,7 +46,11 @@ import com.example.model.VideoScanPayload
 import com.example.model.VoiceBreathTelemetry
 import java.util.UUID
 import com.example.sensors.EvidenceMediaStore
+import com.example.sensors.FACE_EMBEDDING_DIM
+import com.example.sensors.FACE_EMBEDDING_VERSION
+import com.example.sensors.FACE_LIVE_AUTO_LOCK_THRESHOLD
 import com.example.sensors.FacialOcularAnalyzer
+import com.example.sensors.FacialRecognitionEngine
 import com.example.sensors.ScreenCaptureStateHolder
 import com.example.sensors.SubjectDossierProfile
 import com.example.sensors.SubjectDossierStore
@@ -117,7 +125,12 @@ data class VeriSenseUiState(
     val voiceBriefingsEnabled: Boolean = true,
     val activeSubjectDossier: SubjectDossierProfile? = null,
     val allSubjectDossiers: List<SubjectDossierProfile> = emptyList(),
-    val liveFollowUps: List<TacticalFollowUp> = emptyList()
+    val liveFollowUps: List<TacticalFollowUp> = emptyList(),
+    val enrolledFaceProfiles: List<EnrolledFaceProfile> = emptyList(),
+    val faceSearchState: FaceSearchUiState = FaceSearchUiState.Idle,
+    val faceDbStatusMessage: String? = null,
+    val isEnrollingFace: Boolean = false,
+    val liveFaceAutoMatchEnabled: Boolean = true
 )
 
 private object NoOpVoiceBriefingSpeaker : VoiceBriefingSpeaker {
@@ -139,6 +152,8 @@ class VeriSenseViewModel(
     private val reportRepository: ScanReportRepository? = null,
     private val investigationRepository: InvestigationRepository? = null,
     private val aiMemoryRepository: AiMemoryRepository? = null,
+    private val faceDatabaseRepository: FaceDatabaseRepository? = null,
+    private val facialRecognitionEngine: FacialRecognitionEngine = FacialRecognitionEngine(),
     private val evidenceMediaStore: EvidenceMediaStore? = null,
     private val soundPlayer: SoundPlayer = MechaSoundEngine(),
     private val voiceBriefingSpeaker: VoiceBriefingSpeaker = NoOpVoiceBriefingSpeaker,
@@ -156,7 +171,11 @@ class VeriSenseViewModel(
     initialSoundEnabled: Boolean = true,
     private val onSaveSoundEnabled: ((Boolean) -> Unit)? = null,
     initialVoiceBriefingsEnabled: Boolean = true,
-    private val onSaveVoiceBriefingsEnabled: ((Boolean) -> Unit)? = null
+    private val onSaveVoiceBriefingsEnabled: ((Boolean) -> Unit)? = null,
+    initialFaceProfiles: List<EnrolledFaceProfile> = emptyList(),
+    private val onSaveFaceProfiles: ((List<EnrolledFaceProfile>) -> Unit)? = null,
+    initialLiveFaceAutoMatch: Boolean = true,
+    private val onSaveLiveFaceAutoMatch: ((Boolean) -> Unit)? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -172,6 +191,8 @@ class VeriSenseViewModel(
             localAiConfig = initialLocalAiConfig,
             learnedAiRules = initialLearnedRules.take(25),
             allSubjectDossiers = subjectDossierStore?.getAllDossiers().orEmpty(),
+            enrolledFaceProfiles = initialFaceProfiles.take(50),
+            liveFaceAutoMatchEnabled = initialLiveFaceAutoMatch,
             liveFollowUps = FollowUpQuestionGenerator.generateLiveFollowUps(
                 currentQuestion = "",
                 telemetry = LiveTelemetryState()
@@ -189,14 +210,21 @@ class VeriSenseViewModel(
     private var phaseJob: Job? = null
     private var analysisJob: Job? = null
     private var lookupJob: Job? = null
+    private var faceSearchJob: Job? = null
     private var lastSeriesPushMs = 0L
     private var lastFollowUpRefreshMs = 0L
+    private var lastLiveAutoMatchMs = 0L
+    private var lastAutoMatchedProfileId: String? = null
+    @Volatile private var latestLiveFaceBitmap: Bitmap? = null
 
     init {
         ActiveVeriSenseTheme.style = initialThemeStyle
         soundPlayer.isEnabled = initialSoundEnabled
         soundPlayer.setTheme(initialThemeStyle)
         voiceBriefingSpeaker.isEnabled = initialVoiceBriefingsEnabled
+        facialAnalyzer.enableLiveFaceRecognition =
+            initialLiveFaceAutoMatch && initialFaceProfiles.isNotEmpty()
+        facialAnalyzer.requestImmediateFaceMatch()
         if (reportRepository != null) {
             viewModelScope.launch {
                 try {
@@ -281,12 +309,54 @@ class VeriSenseViewModel(
                 }
             }
         }
+        if (faceDatabaseRepository != null) {
+            viewModelScope.launch {
+                try {
+                    faceDatabaseRepository.observeProfiles().collect { cloudProfiles ->
+                        _uiState.update { state ->
+                            state.copy(
+                                enrolledFaceProfiles = cloudProfiles,
+                                cloudSyncError = null
+                            )
+                        }
+                        facialAnalyzer.enableLiveFaceRecognition =
+                            _uiState.value.liveFaceAutoMatchEnabled && cloudProfiles.isNotEmpty()
+                        onSaveFaceProfiles?.invoke(cloudProfiles)
+                    }
+                } catch (e: Throwable) {
+                    val firestoreError = generateSequence(e) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && e is CancellationException) throw e
+                    Log.e(TAG, "Cloud face database observation failed", e)
+                }
+            }
+        }
         viewModelScope.launch {
             ScreenCaptureStateHolder.completedPayload.collect { payload ->
                 if (payload != null) {
                     val consumed = ScreenCaptureStateHolder.consumeCompletedPayload()
                     if (consumed != null) {
                         analyzeScreenCapturePayload(consumed)
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            ScreenCaptureStateHolder.identifiedSubject.collect { subject ->
+                if (subject != null && _uiState.value.activeIdentifiedSubject != subject) {
+                    val dossier = subjectDossierStore?.getDossierForName(subject.fullName)
+                    _uiState.update { cur ->
+                        cur.copy(
+                            activeIdentifiedSubject = subject,
+                            activeSubjectDossier = dossier ?: cur.activeSubjectDossier,
+                            liveFollowUps = FollowUpQuestionGenerator.generateLiveFollowUps(
+                                currentQuestion = cur.questionText,
+                                telemetry = cur.telemetry,
+                                identifiedSubject = subject,
+                                dossier = dossier ?: cur.activeSubjectDossier
+                            )
+                        )
                     }
                 }
             }
@@ -635,6 +705,419 @@ class VeriSenseViewModel(
         )
     }
 
+    fun toggleLiveFaceAutoMatch() {
+        val next = !_uiState.value.liveFaceAutoMatchEnabled
+        soundPlayer.play(if (next) MechaSoundEffect.CALIBRATION_LOCK else MechaSoundEffect.UI_SHIFT)
+        facialAnalyzer.enableLiveFaceRecognition = next && _uiState.value.enrolledFaceProfiles.isNotEmpty()
+        _uiState.update { it.copy(liveFaceAutoMatchEnabled = next) }
+        onSaveLiveFaceAutoMatch?.invoke(next)
+    }
+
+    fun clearFaceDbStatusMessage() {
+        _uiState.update { it.copy(faceDbStatusMessage = null) }
+    }
+
+    fun captureLiveCameraFaceForLookup() {
+        val cached = latestLiveFaceBitmap?.takeIf { !it.isRecycled }
+            ?: capturedResponseFace?.takeIf { !it.isRecycled }
+            ?: capturedBaselineFace?.takeIf { !it.isRecycled }
+        if (cached != null) {
+            attachPersonLookupFrame(cached)
+            _uiState.update { it.copy(faceDbStatusMessage = "Loaded live camera face frame for search or enrollment.") }
+        } else {
+            facialAnalyzer.requestFaceFrameCapture()
+            soundPlayer.play(MechaSoundEffect.UI_SHIFT)
+            _uiState.update {
+                it.copy(faceDbStatusMessage = "No live camera face frame cached yet — open Live Scanner with a visible face or pick a photo.")
+            }
+        }
+    }
+
+    fun runFaceDatabaseSearch(queryBitmap: Bitmap? = null) {
+        val state = _uiState.value
+        val frame = (queryBitmap ?: state.personLookupFrame ?: latestLiveFaceBitmap ?: capturedResponseFace ?: capturedBaselineFace)
+            ?.takeIf { !it.isRecycled }
+        if (frame == null) {
+            _uiState.update {
+                it.copy(
+                    faceSearchState = FaceSearchUiState.Error(
+                        "Attach a photo or capture a live scan frame first to run facial recognition."
+                    )
+                )
+            }
+            return
+        }
+        val db = state.enrolledFaceProfiles
+        if (db.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    faceSearchState = FaceSearchUiState.Success(
+                        FaceSearchResult(
+                            querySummary = "Your Face Database is empty. Tap 'Enroll Face' to add this subject first.",
+                            faceDetected = true,
+                            qualityScore = 0,
+                            searchedCount = 0,
+                            matches = emptyList()
+                        )
+                    )
+                )
+            }
+            return
+        }
+
+        faceSearchJob?.cancel()
+        soundPlayer.play(MechaSoundEffect.ANALYZE_DEPLOY)
+        _uiState.update {
+            it.copy(
+                faceSearchState = FaceSearchUiState.Searching(
+                    "Extracting 128-D biometric faceprint & scanning ${db.size} enrolled profile${if (db.size == 1) "" else "s"}…"
+                )
+            )
+        }
+
+        faceSearchJob = viewModelScope.launch {
+            try {
+                val extraction = facialRecognitionEngine.extractFaceprintFromBitmap(frame)
+                if (extraction == null) {
+                    soundPlayer.play(MechaSoundEffect.POWER_DOWN)
+                    _uiState.update {
+                        it.copy(
+                            faceSearchState = FaceSearchUiState.Error(
+                                "No clear face detected in the attached frame. Choose a closer, front-facing photo."
+                            )
+                        )
+                    }
+                    return@launch
+                }
+
+                val currentDb = _uiState.value.enrolledFaceProfiles
+                val matches = FacialRecognitionEngine.searchDatabase(
+                    queryEmbedding = extraction.embedding,
+                    database = currentDb
+                )
+                val top = matches.firstOrNull()
+                val summary = when {
+                    top != null && top.isStrongMatch ->
+                        "Strong biometric lock: ${top.profile.fullName} (${top.matchPercent}% similarity across ${currentDb.size} enrolled profiles)."
+                    top != null ->
+                        "Closest biometric candidate: ${top.profile.fullName} (${top.matchPercent}% similarity). Add more angles to improve certainty."
+                    else ->
+                        "No matching face found across ${currentDb.size} enrolled profile${if (currentDb.size == 1) "" else "s"}. You can enroll this subject into your Face Database."
+                }
+                val result = FaceSearchResult(
+                    querySummary = summary,
+                    faceDetected = true,
+                    qualityScore = extraction.qualityScore,
+                    poseNote = extraction.poseNote,
+                    searchedCount = currentDb.size,
+                    matches = matches
+                )
+                _uiState.update { it.copy(faceSearchState = FaceSearchUiState.Success(result)) }
+
+                if (top != null && top.isStrongMatch) {
+                    pinEnrolledFaceToLiveFeed(top.profile, matchPercent = top.matchPercent)
+                } else {
+                    soundPlayer.play(MechaSoundEffect.UI_SHIFT)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Face database search failed", e)
+                soundPlayer.play(MechaSoundEffect.POWER_DOWN)
+                _uiState.update {
+                    it.copy(
+                        faceSearchState = FaceSearchUiState.Error(
+                            e.localizedMessage ?: "Facial recognition search failed."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun enrollFaceProfile(
+        fullName: String,
+        roleOrTitle: String,
+        organization: String,
+        primaryHandle: String,
+        notes: String,
+        sourceBitmap: Bitmap? = null,
+        sourceLabel: String = "Photo Import"
+    ) {
+        val cleanName = fullName.trim().take(100)
+        if (cleanName.isBlank() || _uiState.value.isEnrollingFace) return
+        val frame = (sourceBitmap ?: _uiState.value.personLookupFrame ?: latestLiveFaceBitmap ?: capturedResponseFace ?: capturedBaselineFace)
+            ?.takeIf { !it.isRecycled }
+        if (frame == null) {
+            _uiState.update {
+                it.copy(faceDbStatusMessage = "Attach a face photo or capture a live scan frame before enrolling.")
+            }
+            return
+        }
+
+        soundPlayer.play(MechaSoundEffect.UI_SHIFT)
+        _uiState.update { it.copy(isEnrollingFace = true, faceDbStatusMessage = null) }
+
+        viewModelScope.launch {
+            try {
+                val extraction = facialRecognitionEngine.extractFaceprintFromBitmap(frame)
+                if (extraction == null) {
+                    soundPlayer.play(MechaSoundEffect.POWER_DOWN)
+                    _uiState.update {
+                        it.copy(
+                            isEnrollingFace = false,
+                            faceDbStatusMessage = "No clear face detected — use a front-facing photo with visible eyes and mouth."
+                        )
+                    }
+                    return@launch
+                }
+                val archivedSnapshot = evidenceMediaStore?.archiveFaceSnapshot(
+                    extraction.alignedThumbnail ?: frame
+                ).orEmpty()
+
+                enrollFaceProfileFromEmbedding(
+                    fullName = cleanName,
+                    roleOrTitle = roleOrTitle,
+                    organization = organization,
+                    primaryHandle = primaryHandle,
+                    notes = notes,
+                    embedding = extraction.embedding,
+                    snapshotFileName = archivedSnapshot,
+                    sourceLabel = sourceLabel
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Face enrollment failed", e)
+                soundPlayer.play(MechaSoundEffect.POWER_DOWN)
+                _uiState.update {
+                    it.copy(
+                        isEnrollingFace = false,
+                        faceDbStatusMessage = e.localizedMessage ?: "Unable to enroll face profile."
+                    )
+                }
+            }
+        }
+    }
+
+    internal suspend fun enrollFaceProfileFromEmbedding(
+        fullName: String,
+        roleOrTitle: String = "",
+        organization: String = "",
+        primaryHandle: String = "",
+        notes: String = "",
+        embedding: List<Float>,
+        snapshotFileName: String = "",
+        sourceLabel: String = "Photo Import"
+    ) {
+        val cleanName = fullName.trim().take(100)
+        if (cleanName.isBlank() || embedding.size != FACE_EMBEDDING_DIM) {
+            _uiState.update { it.copy(isEnrollingFace = false) }
+            return
+        }
+        val now = System.currentTimeMillis()
+        val existing = _uiState.value.enrolledFaceProfiles.firstOrNull {
+            it.fullName.trim().equals(cleanName, ignoreCase = true)
+        }
+
+        val repo = faceDatabaseRepository
+        val savedProfile: EnrolledFaceProfile
+        val statusText: String
+
+        if (existing != null) {
+            val blended = FacialRecognitionEngine.blendEmbeddings(
+                existing = existing.faceEmbedding,
+                existingSamples = existing.sampleCount,
+                newSample = embedding
+            )
+            val nextSamples = (existing.sampleCount + 1).coerceAtMost(20)
+            val merged = existing.copy(
+                fullName = existing.fullName,
+                roleOrTitle = roleOrTitle.trim().take(120).ifBlank { existing.roleOrTitle },
+                organization = organization.trim().take(100).ifBlank { existing.organization },
+                primaryHandle = primaryHandle.trim().take(80).ifBlank { existing.primaryHandle },
+                notes = notes.trim().take(1000).ifBlank { existing.notes },
+                snapshotFileName = snapshotFileName.ifBlank { existing.snapshotFileName },
+                faceEmbedding = blended,
+                embeddingVersion = FACE_EMBEDDING_VERSION,
+                sampleCount = nextSamples,
+                updatedAtMs = now
+            )
+            if (repo != null) {
+                val res = repo.updateProfile(merged)
+                if (res.isFailure) {
+                    Log.w(TAG, "Cloud face profile update failed; kept local mirror", res.exceptionOrNull())
+                }
+            }
+            savedProfile = merged
+            statusText = "Updated ${existing.fullName} faceprint ($nextSamples blended angle samples)."
+        } else {
+            val draft = EnrolledFaceProfile(
+                id = UUID.randomUUID().toString(),
+                fullName = cleanName,
+                roleOrTitle = roleOrTitle.trim().take(120),
+                organization = organization.trim().take(100),
+                primaryHandle = primaryHandle.trim().take(80),
+                notes = notes.trim().take(1000),
+                sourceLabel = sourceLabel.trim().ifBlank { "Photo Import" }.take(40),
+                snapshotFileName = snapshotFileName,
+                faceEmbedding = embedding,
+                embeddingVersion = FACE_EMBEDDING_VERSION,
+                sampleCount = 1,
+                createdAtMs = now,
+                updatedAtMs = now
+            )
+            val finalId = if (repo != null) {
+                repo.saveProfile(draft).getOrNull()?.takeIf { it.isNotBlank() } ?: draft.id
+            } else {
+                draft.id
+            }
+            savedProfile = draft.copy(id = finalId)
+            statusText = "Enrolled $cleanName into Face Database."
+        }
+
+        var updatedList: List<EnrolledFaceProfile> = emptyList()
+        _uiState.update { state ->
+            val withoutOld = state.enrolledFaceProfiles.filterNot { it.id == savedProfile.id }
+            updatedList = (listOf(savedProfile) + withoutOld).take(50)
+            state.copy(
+                enrolledFaceProfiles = updatedList,
+                isEnrollingFace = false,
+                faceDbStatusMessage = statusText
+            )
+        }
+        onSaveFaceProfiles?.invoke(updatedList)
+        facialAnalyzer.enableLiveFaceRecognition =
+            _uiState.value.liveFaceAutoMatchEnabled && updatedList.isNotEmpty()
+        soundPlayer.play(MechaSoundEffect.CALIBRATION_LOCK)
+
+        if (_uiState.value.activeIdentifiedSubject == null) {
+            pinEnrolledFaceToLiveFeed(savedProfile, matchPercent = null)
+        }
+    }
+
+    fun deleteFaceProfile(profileId: String) {
+        if (profileId.isBlank()) return
+        val existing = _uiState.value.enrolledFaceProfiles.firstOrNull { it.id == profileId }
+        soundPlayer.play(MechaSoundEffect.POWER_DOWN)
+
+        var updatedList: List<EnrolledFaceProfile> = emptyList()
+        _uiState.update { state ->
+            updatedList = state.enrolledFaceProfiles.filterNot { it.id == profileId }
+            state.copy(
+                enrolledFaceProfiles = updatedList,
+                faceDbStatusMessage = existing?.let { "Removed ${it.fullName} from Face Database." }
+            )
+        }
+        onSaveFaceProfiles?.invoke(updatedList)
+        facialAnalyzer.enableLiveFaceRecognition =
+            _uiState.value.liveFaceAutoMatchEnabled && updatedList.isNotEmpty()
+
+        if (lastAutoMatchedProfileId == profileId) {
+            lastAutoMatchedProfileId = null
+        }
+
+        viewModelScope.launch {
+            existing?.snapshotFileName?.takeIf { it.isNotBlank() }?.let { fileName ->
+                evidenceMediaStore?.deleteFile(fileName)
+            }
+            val repo = faceDatabaseRepository
+            if (repo != null) {
+                val res = repo.deleteProfile(profileId)
+                if (res.isFailure) {
+                    Log.w(TAG, "Cloud face profile deletion failed", res.exceptionOrNull())
+                }
+            }
+        }
+    }
+
+    fun pinEnrolledFaceToLiveFeed(
+        profile: EnrolledFaceProfile,
+        matchPercent: Int? = null,
+        announceVoice: Boolean = true
+    ) {
+        val subject = profile.toActiveIdentifiedSubject(matchPercent)
+        val dossier = subjectDossierStore?.getDossierForName(subject.fullName)
+        ScreenCaptureStateHolder.setIdentifiedSubject(subject)
+        if (announceVoice) {
+            soundPlayer.play(MechaSoundEffect.CALIBRATION_LOCK)
+            voiceBriefingSpeaker.announceTargetLock(subject.fullName, subject.roleOrTitle)
+        }
+        _uiState.update { cur ->
+            val seededBaseline = if (!cur.baseline.isCalibrated && dossier != null && dossier.scanCount > 0) {
+                val b = dossier.toBaselineProfile()
+                facialAnalyzer.updateBaselinePupilRatio(b.restingPupilRatio)
+                voiceAnalyzer.updateBaselinePitch(b.restingVoicePitchHz)
+                b
+            } else {
+                cur.baseline
+            }
+            cur.copy(
+                activeIdentifiedSubject = subject,
+                activeSubjectDossier = dossier,
+                baseline = seededBaseline,
+                liveFollowUps = FollowUpQuestionGenerator.generateLiveFollowUps(
+                    currentQuestion = cur.questionText,
+                    telemetry = cur.telemetry,
+                    identifiedSubject = subject,
+                    dossier = dossier
+                )
+            )
+        }
+    }
+
+    fun crossCheckFaceMatchInSocialLookup(profile: EnrolledFaceProfile) {
+        val clues = listOf(
+            profile.fullName,
+            profile.roleOrTitle,
+            profile.organization,
+            profile.primaryHandle
+        ).map { it.trim() }.filter { it.isNotBlank() }.joinToString(" ").take(480)
+
+        soundPlayer.play(MechaSoundEffect.UI_SHIFT)
+        _uiState.update { it.copy(personLookupQuery = clues) }
+    }
+
+    /**
+     * Runs on-device facial recognition across up to 3 sampled keyframes from a recorded video
+     * or screen capture and auto-pins the highest-confidence enrolled match before Gemini analysis.
+     */
+    private suspend fun autoRecognizeSubjectFromFrames(frames: List<Bitmap>) {
+        val state = _uiState.value
+        val db = state.enrolledFaceProfiles
+        if (!state.liveFaceAutoMatchEnabled || db.isEmpty() || frames.isEmpty()) return
+
+        val candidates = frames.filter { !it.isRecycled }.let { valid ->
+            when {
+                valid.size <= 3 -> valid
+                else -> listOf(valid.first(), valid[valid.size / 2], valid.last())
+            }
+        }
+        var bestMatch: com.example.model.FaceMatchCandidate? = null
+        for (frame in candidates) {
+            val extraction = facialRecognitionEngine.extractFaceprintFromBitmap(frame) ?: continue
+            val top = FacialRecognitionEngine.searchDatabase(
+                queryEmbedding = extraction.embedding,
+                database = db,
+                minThreshold = FACE_LIVE_AUTO_LOCK_THRESHOLD,
+                maxResults = 1
+            ).firstOrNull()
+            if (top != null && (bestMatch == null || top.similarity > bestMatch.similarity)) {
+                bestMatch = top
+                if (top.isStrongMatch) break
+            }
+        }
+        if (bestMatch != null) {
+            val isNewLock = !state.activeIdentifiedSubject?.fullName
+                .equals(bestMatch.profile.fullName, ignoreCase = true)
+            pinEnrolledFaceToLiveFeed(
+                profile = bestMatch.profile,
+                matchPercent = bestMatch.matchPercent,
+                announceVoice = isNewLock
+            )
+        }
+    }
+
     fun toggleLiveFaceLabels() {
         val next = !_uiState.value.showLiveFaceLabels
         soundPlayer.play(MechaSoundEffect.UI_SHIFT)
@@ -724,6 +1207,9 @@ class VeriSenseViewModel(
                         isLoadingVideoMeta = false
                     )
                 }
+                meta.thumbnail?.let { thumb ->
+                    autoRecognizeSubjectFromFrames(listOf(thumb))
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -766,6 +1252,12 @@ class VeriSenseViewModel(
                         _uiState.update { it.copy(aiReportState = AiReportUiState.Streaming(msg)) }
                     }
                 )
+                if (_uiState.value.liveFaceAutoMatchEnabled && _uiState.value.enrolledFaceProfiles.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(aiReportState = AiReportUiState.Streaming("Running automatic facial recognition on recording…"))
+                    }
+                    autoRecognizeSubjectFromFrames(payload.sampledKeyframes)
+                }
                 val localConfig = _uiState.value.localAiConfig
                 val localOpinion = if (localConfig.enabled) {
                     _uiState.update {
@@ -846,6 +1338,12 @@ class VeriSenseViewModel(
 
         analysisJob = viewModelScope.launch {
             try {
+                if (_uiState.value.liveFaceAutoMatchEnabled && _uiState.value.enrolledFaceProfiles.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(aiReportState = AiReportUiState.Streaming("Running automatic facial recognition on captured frames…"))
+                    }
+                    autoRecognizeSubjectFromFrames(payload.sampledKeyframes)
+                }
                 val localConfig = _uiState.value.localAiConfig
                 val localOpinion = if (localConfig.enabled) {
                     _uiState.update {
@@ -1364,6 +1862,10 @@ class VeriSenseViewModel(
         }
         facialAnalyzer.resetWindowCounters()
         facialAnalyzer.requestKeyframeCapture()
+        facialAnalyzer.enableLiveFaceRecognition =
+            _uiState.value.liveFaceAutoMatchEnabled && _uiState.value.enrolledFaceProfiles.isNotEmpty()
+        facialAnalyzer.requestImmediateFaceMatch()
+        lastLiveAutoMatchMs = 0L
 
         _uiState.update {
             it.copy(scanPhase = ScanPhase.CALIBRATING, phaseSeconds = CALIBRATION_DURATION_SEC)
@@ -1428,6 +1930,10 @@ class VeriSenseViewModel(
         soundPlayer.play(MechaSoundEffect.SCAN_ENGAGE)
         resetScanAccumulators()
         facialAnalyzer.resetWindowCounters()
+        facialAnalyzer.enableLiveFaceRecognition =
+            _uiState.value.liveFaceAutoMatchEnabled && _uiState.value.enrolledFaceProfiles.isNotEmpty()
+        facialAnalyzer.requestImmediateFaceMatch()
+        lastLiveAutoMatchMs = 0L
         voiceAnalyzer.startRecordingClip()
 
         val targetDuration = _uiState.value.liveScanDurationSec.coerceIn(
@@ -1702,6 +2208,36 @@ class VeriSenseViewModel(
             }
         }
 
+        output.capturedFaceBitmap?.let { latestLiveFaceBitmap = it }
+
+        // Real-time on-device facial recognition against the user's enrolled Face Database
+        val liveVec = output.liveFaceEmbedding
+        if (liveVec != null && eye.faceDetected) {
+            val snapshotState = _uiState.value
+            if (snapshotState.liveFaceAutoMatchEnabled && snapshotState.enrolledFaceProfiles.isNotEmpty()) {
+                val topMatch = FacialRecognitionEngine.searchDatabase(
+                    queryEmbedding = liveVec,
+                    database = snapshotState.enrolledFaceProfiles,
+                    minThreshold = FACE_LIVE_AUTO_LOCK_THRESHOLD,
+                    maxResults = 1
+                ).firstOrNull()
+                if (topMatch != null) {
+                    val nowAutoMs = System.currentTimeMillis()
+                    val isNewLock = topMatch.profile.id != lastAutoMatchedProfileId ||
+                        snapshotState.activeIdentifiedSubject?.fullName.equals(topMatch.profile.fullName, ignoreCase = true).not()
+                    if (isNewLock || (nowAutoMs - lastLiveAutoMatchMs >= 8_000L)) {
+                        lastLiveAutoMatchMs = nowAutoMs
+                        lastAutoMatchedProfileId = topMatch.profile.id
+                        pinEnrolledFaceToLiveFeed(
+                            profile = topMatch.profile,
+                            matchPercent = topMatch.matchPercent,
+                            announceVoice = isNewLock
+                        )
+                    }
+                }
+            }
+        }
+
         _uiState.update { state ->
             val combinedBreath = fuseBreathRate(
                 opticalBpm = facial.opticalBreathRateBpm,
@@ -1895,14 +2431,18 @@ class VeriSenseViewModel(
         phaseJob?.cancel()
         analysisJob?.cancel()
         lookupJob?.cancel()
+        faceSearchJob?.cancel()
         voiceAnalyzer.stop()
         facialAnalyzer.close()
         soundPlayer.release()
         voiceBriefingSpeaker.release()
-        capturedBaselineFace = null
-        capturedResponseFace = null
-        capturedEyeStrip = null
-        synchronized(capturedLipCrops) { capturedLipCrops.clear() }
+        synchronized(accumulatorLock) {
+            capturedBaselineFace = null
+            capturedResponseFace = null
+            capturedEyeStrip = null
+            capturedLipCrops.clear()
+        }
+        latestLiveFaceBitmap = null
     }
 }
 

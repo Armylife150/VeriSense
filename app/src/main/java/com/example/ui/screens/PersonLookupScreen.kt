@@ -34,7 +34,9 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
@@ -55,7 +57,12 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,9 +79,13 @@ import androidx.compose.ui.unit.dp
 import com.example.ai.LOOKUP_PLATFORMS
 import com.example.ai.PersonLookupRepository
 import com.example.model.ActiveIdentifiedSubject
+import com.example.model.EnrolledFaceProfile
+import com.example.model.FaceSearchUiState
 import com.example.model.PersonLookupCandidate
 import com.example.model.PersonLookupResult
 import com.example.model.PersonLookupUiState
+import com.example.ui.components.EnrollFaceProfileDialog
+import com.example.ui.components.FaceDatabaseSearchPanel
 import com.example.ui.components.FuturisticBackdrop
 import com.example.ui.components.HoloButtonShape
 import com.example.ui.components.HoloPanel
@@ -89,6 +100,11 @@ import com.example.ui.theme.ObsidianElevated
 import com.example.ui.theme.ObsidianVoid
 import com.example.viewmodel.VeriSenseUiState
 
+private enum class LookupScreenMode {
+    FACE_DB,
+    SOCIAL_WEB
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PersonLookupScreen(
@@ -102,13 +118,39 @@ fun PersonLookupScreen(
     onPinCandidateToFeed: (PersonLookupCandidate) -> Unit,
     onClearPinnedSubject: () -> Unit,
     onOpenLiveFeed: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRunFaceDbSearch: () -> Unit = {},
+    onEnrollFaceProfile: (fullName: String, roleOrTitle: String, organization: String, primaryHandle: String, notes: String) -> Unit = { _, _, _, _, _ -> },
+    onDeleteFaceProfile: (String) -> Unit = {},
+    onPinEnrolledFace: (EnrolledFaceProfile, Int?) -> Unit = { _, _ -> },
+    onCrossCheckFaceInSocial: (EnrolledFaceProfile) -> Unit = {},
+    onToggleLiveFaceAutoMatch: () -> Unit = {},
+    onCaptureLiveCameraFace: () -> Unit = {},
+    onDismissFaceDbStatus: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
 
-    // Zero-permission Android Photo Picker for optional broadcast frame / screenshot
+    val initialMode = remember {
+        if (uiState.personLookupState !is PersonLookupUiState.Idle ||
+            (uiState.personLookupQuery.isNotBlank() &&
+                uiState.enrolledFaceProfiles.isEmpty() &&
+                uiState.faceSearchState is FaceSearchUiState.Idle)
+        ) {
+            LookupScreenMode.SOCIAL_WEB
+        } else {
+            LookupScreenMode.FACE_DB
+        }
+    }
+    var lookupMode by rememberSaveable { mutableStateOf(initialMode) }
+    var showEnrollDialog by rememberSaveable { mutableStateOf(false) }
+    var enrollPrefillName by rememberSaveable { mutableStateOf("") }
+    var enrollPrefillRole by rememberSaveable { mutableStateOf("") }
+    var enrollPrefillOrg by rememberSaveable { mutableStateOf("") }
+    var enrollPrefillHandle by rememberSaveable { mutableStateOf("") }
+
+    // Zero-permission Android Photo Picker for optional broadcast frame / screenshot / face photo
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -133,6 +175,21 @@ fun PersonLookupScreen(
             } catch (_: Exception) {
             }
         }
+    }
+
+    if (showEnrollDialog) {
+        EnrollFaceProfileDialog(
+            initialName = enrollPrefillName,
+            initialRole = enrollPrefillRole,
+            initialOrganization = enrollPrefillOrg,
+            initialHandle = enrollPrefillHandle,
+            onDismiss = { showEnrollDialog = false },
+            onConfirmEnroll = { name, role, org, handle, notes ->
+                showEnrollDialog = false
+                onEnrollFaceProfile(name, role, org, handle, notes)
+                lookupMode = LookupScreenMode.FACE_DB
+            }
+        )
     }
 
     FuturisticBackdrop(modifier = modifier) {
@@ -160,9 +217,73 @@ fun PersonLookupScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "SOCIAL MEDIA & PUBLIC INTEL • FLOCK-STYLE FEED ID TAG",
+                        text = "FACIAL RECOGNITION DB • PUBLIC SOCIAL INTEL • FLOCK ID",
                         style = MaterialTheme.typography.labelSmall,
                         color = CyanPulse
+                    )
+                }
+            }
+
+            // 2-Mode Switcher: Facial Recognition Database vs AI Social & Web Lookup
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val faceSelected = lookupMode == LookupScreenMode.FACE_DB
+                Button(
+                    onClick = { lookupMode = LookupScreenMode.FACE_DB },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("lookup_mode_face_db"),
+                    shape = HoloButtonShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (faceSelected) CyanPulse else ObsidianElevated,
+                        contentColor = if (faceSelected) ObsidianVoid else CyanPulse
+                    ),
+                    border = if (faceSelected) null else BorderStroke(1.dp, CyanPulse.copy(alpha = 0.5f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Fingerprint,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Face DB (${uiState.enrolledFaceProfiles.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                val socialSelected = lookupMode == LookupScreenMode.SOCIAL_WEB
+                Button(
+                    onClick = { lookupMode = LookupScreenMode.SOCIAL_WEB },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("lookup_mode_social_web"),
+                    shape = HoloButtonShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (socialSelected) CyberMagenta else ObsidianElevated,
+                        contentColor = if (socialSelected) ObsidianVoid else CyberMagenta
+                    ),
+                    border = if (socialSelected) null else BorderStroke(1.dp, CyberMagenta.copy(alpha = 0.5f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PersonSearch,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "AI Social & Web",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -177,6 +298,35 @@ fun PersonLookupScreen(
                 )
             }
 
+            if (lookupMode == LookupScreenMode.FACE_DB) {
+                FaceDatabaseSearchPanel(
+                    uiState = uiState,
+                    onPickPhoto = {
+                        imagePickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onCaptureLiveCameraFace = onCaptureLiveCameraFace,
+                    onPrefillFromLatestReport = onPrefillFromLatestReport,
+                    onClearReferenceFrame = onClearReferenceFrame,
+                    onRunFaceDbSearch = onRunFaceDbSearch,
+                    onOpenEnrollDialog = {
+                        enrollPrefillName = uiState.activeIdentifiedSubject?.fullName.orEmpty()
+                        enrollPrefillRole = uiState.activeIdentifiedSubject?.roleOrTitle.orEmpty()
+                        enrollPrefillOrg = ""
+                        enrollPrefillHandle = uiState.activeIdentifiedSubject?.primaryHandle.orEmpty()
+                        showEnrollDialog = true
+                    },
+                    onToggleLiveFaceAutoMatch = onToggleLiveFaceAutoMatch,
+                    onPinEnrolledFace = onPinEnrolledFace,
+                    onCrossCheckFaceInSocial = { profile ->
+                        onCrossCheckFaceInSocial(profile)
+                        lookupMode = LookupScreenMode.SOCIAL_WEB
+                    },
+                    onDeleteFaceProfile = onDeleteFaceProfile,
+                    onDismissStatus = onDismissFaceDbStatus
+                )
+            } else {
             // Search Command Console Panel
             HoloPanel(
                 modifier = Modifier.fillMaxWidth(),
@@ -496,10 +646,19 @@ fun PersonLookupScreen(
                     LookupResultSection(
                         result = state.result,
                         pinnedSubject = uiState.activeIdentifiedSubject,
+                        hasAttachedFrame = uiState.personLookupFrame?.let { !it.isRecycled } == true,
                         onPinCandidate = onPinCandidateToFeed,
+                        onSaveCandidateToFaceDb = { candidate ->
+                            enrollPrefillName = candidate.fullName
+                            enrollPrefillRole = candidate.roleOrTitle
+                            enrollPrefillOrg = candidate.organization
+                            enrollPrefillHandle = candidate.socialProfiles.firstOrNull()?.handleOrTitle.orEmpty()
+                            showEnrollDialog = true
+                        },
                         onOpenUrl = openVerifiedUrl
                     )
                 }
+            }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -585,7 +744,9 @@ private fun ActiveFeedIdBanner(
 private fun LookupResultSection(
     result: PersonLookupResult,
     pinnedSubject: ActiveIdentifiedSubject?,
+    hasAttachedFrame: Boolean,
     onPinCandidate: (PersonLookupCandidate) -> Unit,
+    onSaveCandidateToFaceDb: (PersonLookupCandidate) -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -772,6 +933,32 @@ private fun LookupResultSection(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold
                             )
+                        }
+
+                        if (hasAttachedFrame) {
+                            OutlinedButton(
+                                onClick = { onSaveCandidateToFaceDb(candidate) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("save_candidate_to_face_db_button_$idx"),
+                                shape = HoloButtonShape,
+                                border = BorderStroke(1.dp, CyberMagenta.copy(alpha = 0.65f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PersonAdd,
+                                    contentDescription = null,
+                                    tint = CyberMagenta,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Enroll Attached Frame in Face Database",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = CyberMagenta,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }

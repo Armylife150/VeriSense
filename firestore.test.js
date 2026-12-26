@@ -564,3 +564,92 @@ test("AI memory rules enforce auth, owner isolation, bounded list, immutability,
   // Owner delete succeeds
   await assertSucceeds(ref.delete());
 });
+
+function validFaceProfilePayload(uid, overrides = {}) {
+  const now = new Date(Date.now() - 1000);
+  const vec = Array.from({ length: 128 }, (_, i) => Number((Math.sin(i + 1) * 0.125).toFixed(5)));
+  return {
+    userId: uid,
+    fullName: "Elena Vance",
+    roleOrTitle: "Chief Operations Officer",
+    organization: "Helios Logistics",
+    primaryHandle: "@evance",
+    notes: "Primary interview witness — enrolled from front-facing HD frame.",
+    sourceLabel: "Photo Import",
+    snapshotFileName: "img_face00112233aabb.jpg",
+    faceEmbedding: vec,
+    embeddingVersion: 1,
+    sampleCount: 1,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+test("Face profiles enforce auth, owner isolation, bounded list, 128-dim embedding validation, and immutable fields", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  const aliceCol = aliceDb.collection("users").doc(ALICE_UID).collection("faceProfiles");
+  const ref = aliceCol.doc("face_elena_01");
+
+  // Owner create, get, bounded list, valid update succeed
+  await assertSucceeds(ref.set(validFaceProfilePayload(ALICE_UID)));
+  await assertSucceeds(ref.get());
+  await assertSucceeds(aliceCol.orderBy("updatedAt", "desc").limit(50).get());
+  await assertSucceeds(
+    ref.update({
+      roleOrTitle: "VP Operations",
+      sampleCount: 2,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Unauthenticated and cross-user isolation
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("faceProfiles").limit(50).get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("faceProfiles").doc("face_elena_01").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("faceProfiles").doc("face_elena_01").delete()
+  );
+
+  // Unbounded or oversized list rejected
+  await assertFails(aliceCol.orderBy("updatedAt", "desc").get());
+  await assertFails(aliceCol.orderBy("updatedAt", "desc").limit(100).get());
+
+  // Wrong embedding length, out-of-range embedding value, path traversal snapshot, shadow field rejected
+  await assertFails(
+    aliceCol.doc("bad_len").set(validFaceProfilePayload(ALICE_UID, { faceEmbedding: [0.1, 0.2] }))
+  );
+  const badRangeVec = Array.from({ length: 128 }, () => 5.0);
+  await assertFails(
+    aliceCol.doc("bad_range").set(validFaceProfilePayload(ALICE_UID, { faceEmbedding: badRangeVec }))
+  );
+  await assertFails(
+    aliceCol.doc("bad_path").set(validFaceProfilePayload(ALICE_UID, { snapshotFileName: "../secret.jpg" }))
+  );
+  await assertFails(
+    aliceCol.doc("bad_shadow").set(validFaceProfilePayload(ALICE_UID, { adminOverride: true }))
+  );
+
+  // Cannot tamper immutable userId or createdAt on update
+  await assertFails(
+    ref.update({
+      userId: BOB_UID,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(
+    ref.update({
+      createdAt: new Date(Date.now() - 50000),
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(ref.delete());
+});
