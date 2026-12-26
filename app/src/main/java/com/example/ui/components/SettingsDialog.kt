@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
@@ -77,6 +78,7 @@ import com.example.ai.LocalAiConfig
 import com.example.ai.LocalAiConnectionResult
 import com.example.ai.LocalAiCoPilot
 import com.example.ai.LocalAiMode
+import com.example.audio.MechaSoundEffect
 import com.example.ui.theme.AmberCaution
 import com.example.ui.theme.AppThemeStyle
 import com.example.ui.theme.CrimsonAlert
@@ -126,13 +128,17 @@ fun SettingsDialog(
     useFrontCamera: Boolean,
     showEyeReticle: Boolean,
     soundEnabled: Boolean,
-    selectedTheme: AppThemeStyle = AppThemeStyle.CYBERPUNK_MECHA,
+    voiceBriefingsEnabled: Boolean = true,
+    selectedTheme: AppThemeStyle = AppThemeStyle.JARVIS_HUD,
     showLiveFaceLabels: Boolean = true,
     localAiConfig: LocalAiConfig = LocalAiConfig(),
     isTestingLocalAi: Boolean = false,
     localAiTestResult: LocalAiConnectionResult? = null,
     onSelectTheme: (AppThemeStyle) -> Unit = {},
     onPreviewThemeSound: () -> Unit = {},
+    onPlaySoundboardEffect: (MechaSoundEffect) -> Unit = { onPreviewThemeSound() },
+    onToggleVoiceBriefings: () -> Unit = {},
+    onPreviewVoiceBriefing: () -> Unit = {},
     onToggleLiveFaceLabels: () -> Unit = {},
     onUpdateLocalAiConfig: (LocalAiConfig) -> Unit = {},
     onTestLocalAi: () -> Unit = {},
@@ -229,7 +235,7 @@ fun SettingsDialog(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "THEMES • AUDIO • LOCAL AI CO-PILOT • TIMING",
+                                text = "J.A.R.V.I.S. HUD • SOUNDBOARD • LOCAL AI • TIMING",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = CyanPulse
                             )
@@ -249,13 +255,13 @@ fun SettingsDialog(
                 }
 
                 // =============================================================
-                // SECTION 1: VISUAL THEME & SOUND PACK SELECTOR
+                // SECTION 1: HIGH-TECH J.A.R.V.I.S. SOUNDBOARD
                 // =============================================================
                 HoloPanel(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("theme_selector_panel"),
-                    accent = CyberMagenta,
+                        .testTag("high_tech_soundboard_panel"),
+                    accent = CyanPulse,
                     contentPadding = 14.dp
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -270,18 +276,24 @@ fun SettingsDialog(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.Palette,
+                                    imageVector = Icons.Filled.GraphicEq,
                                     contentDescription = null,
-                                    tint = CyberMagenta,
+                                    tint = CyanPulse,
                                     modifier = Modifier.size(18.dp)
                                 )
-                                Text(
-                                    text = "Theme & Sound Pack",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                                Column {
+                                    Text(
+                                        text = "High-Tech HUD Soundboard",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "TAP ANY PAD TO TRIGGER J.A.R.V.I.S. SFX",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CyanPulse
+                                    )
+                                }
                             }
-
                             OutlinedButton(
                                 onClick = onPreviewThemeSound,
                                 modifier = Modifier
@@ -292,17 +304,93 @@ fun SettingsDialog(
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.PlayArrow,
-                                    contentDescription = "Preview active theme sound",
+                                    contentDescription = "Test high-tech soundboard audio",
                                     tint = CyanPulse,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "Test SFX",
+                                    text = "Test",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = CyanPulse
                                 )
                             }
+                        }
+
+                        // 2-column tactile high-tech soundboard pad grid
+                        val soundEffects = MechaSoundEffect.entries
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            soundEffects.chunked(2).forEach { rowPair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowPair.forEach { effect ->
+                                        val padAccent = when (effect) {
+                                            MechaSoundEffect.VERDICT_TRUTH,
+                                            MechaSoundEffect.CALIBRATION_LOCK -> EmeraldSignal
+                                            MechaSoundEffect.VERDICT_LIE_ALERT -> CrimsonAlert
+                                            MechaSoundEffect.TRANSFORM_EXPAND,
+                                            MechaSoundEffect.ANALYZE_DEPLOY -> CyberMagenta
+                                            else -> CyanPulse
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onPlaySoundboardEffect(effect) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("soundboard_pad_${effect.name.lowercase()}"),
+                                            shape = HoloButtonShape,
+                                            border = BorderStroke(1.dp, padAccent.copy(alpha = 0.65f)),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                containerColor = padAccent.copy(alpha = 0.10f),
+                                                contentColor = padAccent
+                                            )
+                                        ) {
+                                            Text(
+                                                text = effect.displayLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    if (rowPair.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // =============================================================
+                // SECTION 2: VISUAL HUD INTERFACE THEME
+                // =============================================================
+                HoloPanel(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("theme_selector_panel"),
+                    accent = CyberMagenta,
+                    contentPadding = 14.dp
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Palette,
+                                contentDescription = null,
+                                tint = CyberMagenta,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "HUD Visual Interface",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                         }
 
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -820,12 +908,49 @@ fun SettingsDialog(
 
                 SettingsToggleRow(
                     icon = Icons.AutoMirrored.Filled.VolumeUp,
-                    title = "Themed Sound Effects (${selectedTheme.displayName})",
-                    subtitle = "Procedural scan lock, alert, and UI audio matched to your active theme",
+                    title = "High-Tech HUD Soundboard",
+                    subtitle = "Futuristic J.A.R.V.I.S. scan lock, telemetry ping, and alert soundboard cues",
                     checked = soundEnabled,
                     onCheckedChange = { onToggleSoundEffects() },
                     tag = "settings_sound_switch"
                 )
+
+                SettingsToggleRow(
+                    icon = Icons.Filled.GraphicEq,
+                    title = "J.A.R.V.I.S. Spoken Voice Briefings",
+                    subtitle = "Announces Flock-ID target locks, live deception spikes, and spoken AI verdicts",
+                    checked = voiceBriefingsEnabled,
+                    onCheckedChange = { onToggleVoiceBriefings() },
+                    tag = "settings_voice_briefings_switch"
+                )
+
+                OutlinedButton(
+                    onClick = onPreviewVoiceBriefing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("test_voice_briefing_button"),
+                    shape = HoloButtonShape,
+                    border = BorderStroke(1.dp, EmeraldSignal.copy(alpha = 0.65f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = EmeraldSignal.copy(alpha = 0.10f),
+                        contentColor = EmeraldSignal
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = "Test J.A.R.V.I.S. spoken voice briefing",
+                        tint = EmeraldSignal,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Test J.A.R.V.I.S. Voice Briefing",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = EmeraldSignal
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(2.dp))
 

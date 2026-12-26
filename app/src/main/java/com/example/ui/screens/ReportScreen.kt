@@ -25,7 +25,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.CenterFocusStrong
@@ -33,10 +35,14 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FaceRetouchingNatural
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PersonSearch
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.RemoveRedEye
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -57,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,6 +73,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -74,12 +82,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ai.LocalAiSecondOpinion
+import com.example.model.ActiveIdentifiedSubject
 import com.example.model.AiCueAnalysisReport
 import com.example.model.AiFeedbackRule
 import com.example.model.AiReportUiState
+import com.example.model.EvidenceMediaType
 import com.example.model.FactualEstimateItem
 import com.example.model.InvestigationStatus
 import com.example.model.ModalityBreakdown
+import com.example.sensors.ForensicPdfExporter
+import com.example.sensors.SubjectDossierProfile
 import com.example.ui.components.AiCoachFeedbackCard
 import com.example.ui.components.DetailedInvestigationLogCard
 import com.example.ui.components.EvidenceMediaSection
@@ -88,6 +100,7 @@ import com.example.ui.components.HoloButtonShape
 import com.example.ui.components.HoloCardShape
 import com.example.ui.components.HoloPanel
 import com.example.ui.components.StressIndexArcGauge
+import com.example.ui.components.TimelineSeekRequest
 import com.example.ui.theme.AmberCaution
 import com.example.ui.theme.CrimsonAlert
 import com.example.ui.theme.CyberMagenta
@@ -101,6 +114,9 @@ import com.example.viewmodel.VeriSenseUiState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ReportScreen(
@@ -111,9 +127,12 @@ fun ReportScreen(
     onOpenInvestigations: () -> Unit,
     onDismissStatusMessage: () -> Unit,
     onNavigateToScanner: () -> Unit,
+    modifier: Modifier = Modifier,
     onSubmitAiCorrection: (report: AiCueAnalysisReport?, correctionText: String) -> Unit = { _, _ -> },
     onDeleteLearnedRule: (String) -> Unit = {},
-    modifier: Modifier = Modifier
+    onIdentifySubject: (AiCueAnalysisReport) -> Unit = {},
+    onSpeakBriefing: (AiCueAnalysisReport) -> Unit = {},
+    onAskFollowUp: (String) -> Unit = {}
 ) {
     FuturisticBackdrop(
         modifier = modifier
@@ -163,6 +182,8 @@ fun ReportScreen(
                     isCoachingAi = uiState.isCoachingAi,
                     lastAiCoachReply = uiState.lastAiCoachReply,
                     aiCoachError = uiState.aiCoachError,
+                    activeIdentifiedSubject = uiState.activeIdentifiedSubject,
+                    activeSubjectDossier = uiState.activeSubjectDossier,
                     onSelectReport = onSelectReport,
                     onDeleteReport = onDeleteReport,
                     onSaveInvestigation = onSaveInvestigation,
@@ -170,6 +191,9 @@ fun ReportScreen(
                     onDismissStatusMessage = onDismissStatusMessage,
                     onSubmitAiCorrection = { text -> onSubmitAiCorrection(reportState.report, text) },
                     onDeleteLearnedRule = onDeleteLearnedRule,
+                    onIdentifySubject = { onIdentifySubject(reportState.report) },
+                    onSpeakBriefing = { onSpeakBriefing(reportState.report) },
+                    onAskFollowUp = onAskFollowUp,
                     onNewScan = onNavigateToScanner
                 )
             }
@@ -191,6 +215,8 @@ private fun ReportDetailContent(
     isCoachingAi: Boolean,
     lastAiCoachReply: String?,
     aiCoachError: String?,
+    activeIdentifiedSubject: ActiveIdentifiedSubject? = null,
+    activeSubjectDossier: SubjectDossierProfile? = null,
     onSelectReport: (String) -> Unit,
     onDeleteReport: (String) -> Unit,
     onSaveInvestigation: (report: AiCueAnalysisReport, title: String, subjectName: String, notes: String, status: InvestigationStatus) -> Unit,
@@ -198,11 +224,20 @@ private fun ReportDetailContent(
     onDismissStatusMessage: () -> Unit,
     onSubmitAiCorrection: (String) -> Unit,
     onDeleteLearnedRule: (String) -> Unit,
+    onIdentifySubject: () -> Unit = {},
+    onSpeakBriefing: () -> Unit = {},
+    onAskFollowUp: (String) -> Unit = {},
     onNewScan: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
     var showSaveDialog by rememberSaveable(report.id) { mutableStateOf(false) }
+    var seekRequest by remember(report.id) { mutableStateOf<TimelineSeekRequest?>(null) }
+    var isExportingPdf by remember(report.id) { mutableStateOf(false) }
+    var pdfExportFeedback by remember(report.id) { mutableStateOf<String?>(null) }
+    val hasSeekableMedia = report.mediaFileName.isNotBlank() && report.mediaType != EvidenceMediaType.NONE
 
     Column(
         modifier = Modifier
@@ -288,31 +323,179 @@ private fun ReportDetailContent(
             }
         }
 
-        // Save to Investigation Case Action Bar
-        OutlinedButton(
-            onClick = { showSaveDialog = true },
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("save_investigation_button"),
-            shape = HoloButtonShape,
-            border = BorderStroke(1.2.dp, CyberMagenta.copy(alpha = 0.85f)),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = CyberMagenta.copy(alpha = 0.12f),
-                contentColor = CyberMagenta
-            )
+        // Quick Actions: Save Dossier + AI Social/Person Lookup
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Filled.BookmarkAdd,
-                contentDescription = null,
-                tint = CyberMagenta,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "Save to Investigation Dossier",
-                style = MaterialTheme.typography.labelLarge,
-                color = CyberMagenta
-            )
+            OutlinedButton(
+                onClick = { showSaveDialog = true },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("save_investigation_button"),
+                shape = HoloButtonShape,
+                border = BorderStroke(1.2.dp, CyberMagenta.copy(alpha = 0.85f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = CyberMagenta.copy(alpha = 0.12f),
+                    contentColor = CyberMagenta
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.BookmarkAdd,
+                    contentDescription = null,
+                    tint = CyberMagenta,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Save Case",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = CyberMagenta,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            OutlinedButton(
+                onClick = onIdentifySubject,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("report_subject_lookup_button"),
+                shape = HoloButtonShape,
+                border = BorderStroke(1.2.dp, CyanPulse.copy(alpha = 0.85f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = CyanPulse.copy(alpha = 0.12f),
+                    contentColor = CyanPulse
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PersonSearch,
+                    contentDescription = null,
+                    tint = CyanPulse,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Find Person",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = CyanPulse,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // Row 2 Quick Actions: J.A.R.V.I.S. Spoken Voice Briefing + One-Tap Forensic PDF Dossier Export
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onSpeakBriefing,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("speak_verdict_briefing_button"),
+                shape = HoloButtonShape,
+                border = BorderStroke(1.2.dp, EmeraldSignal.copy(alpha = 0.8f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = EmeraldSignal.copy(alpha = 0.12f),
+                    contentColor = EmeraldSignal
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = null,
+                    tint = EmeraldSignal,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Speak Briefing",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = EmeraldSignal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            OutlinedButton(
+                onClick = {
+                    if (!isExportingPdf) {
+                        isExportingPdf = true
+                        pdfExportFeedback = null
+                        scope.launch {
+                            try {
+                                val pdfFile = withContext(Dispatchers.IO) {
+                                    ForensicPdfExporter.generateDossierPdf(
+                                        context = context,
+                                        report = report,
+                                        identifiedSubject = activeIdentifiedSubject,
+                                        subjectDossier = activeSubjectDossier
+                                    )
+                                }
+                                val shareIntent = ForensicPdfExporter.buildSharePdfIntent(
+                                    context = context,
+                                    pdfFile = pdfFile,
+                                    reportTitle = activeIdentifiedSubject?.fullName ?: report.question
+                                )
+                                context.startActivity(shareIntent)
+                                pdfExportFeedback = "PDF Dossier ready: ${pdfFile.name}"
+                            } catch (e: Exception) {
+                                pdfExportFeedback = "Unable to export PDF: ${e.localizedMessage ?: "share sheet unavailable"}"
+                            } finally {
+                                isExportingPdf = false
+                            }
+                        }
+                    }
+                },
+                enabled = !isExportingPdf,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("export_pdf_dossier_button"),
+                shape = HoloButtonShape,
+                border = BorderStroke(1.2.dp, AmberCaution.copy(alpha = 0.85f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = AmberCaution.copy(alpha = 0.12f),
+                    contentColor = AmberCaution
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PictureAsPdf,
+                    contentDescription = null,
+                    tint = AmberCaution,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isExportingPdf) "Building PDF…" else "Export PDF",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = AmberCaution,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (!pdfExportFeedback.isNullOrBlank()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pdf_export_status_banner"),
+                shape = RoundedCornerShape(10.dp),
+                color = CyanPulse.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, CyanPulse.copy(alpha = 0.5f))
+            ) {
+                Text(
+                    text = pdfExportFeedback!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CyanPulse,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
         }
 
         if (statusMessage != null) {
@@ -362,7 +545,7 @@ private fun ReportDetailContent(
             SaveInvestigationDialog(
                 dialogTitle = "Save Investigation Dossier",
                 initialTitle = report.question.take(60),
-                initialSubject = "",
+                initialSubject = activeIdentifiedSubject?.fullName.orEmpty(),
                 initialNotes = "",
                 initialStatus = InvestigationStatus.OPEN,
                 initialQuestion = report.question,
@@ -505,19 +688,224 @@ private fun ReportDetailContent(
             }
         }
 
-        // Archived Evidence Video / Live Scan Audio & Snapshot Replay
+        // Cross-Session Contradiction Alert (if Gemini detected story drift vs prior scans)
+        if (report.contradictionAlert.isNotBlank()) {
+            HoloPanel(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("contradiction_alert_card"),
+                accent = CrimsonAlert,
+                contentPadding = 14.dp
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.WarningAmber,
+                        contentDescription = "Cross-session contradiction warning",
+                        tint = CrimsonAlert,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "CROSS-SESSION CONTRADICTION ALERT",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = CrimsonAlert
+                        )
+                        Text(
+                            text = report.contradictionAlert,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+
+        // Archived Evidence Video / Live Scan Audio & Snapshot Replay + Interactive Red-Flag Timeline
         EvidenceMediaSection(
             mediaType = report.mediaType,
             mediaFileName = report.mediaFileName,
-            snapshotFileName = report.snapshotFileName
+            snapshotFileName = report.snapshotFileName,
+            detailedLog = report.detailedLog,
+            seekRequest = seekRequest
         )
 
-        // Detailed AI Q&A Investigation Log (What was asked, Spoken/Lip-Read Response, Chronological Log)
+        // Detailed AI Q&A Investigation Log (with Jump-to-Timestamp buttons when media is present)
         DetailedInvestigationLogCard(
             questionAsked = report.question,
             subjectResponse = report.subjectResponse,
-            detailedLog = report.detailedLog
+            detailedLog = report.detailedLog,
+            onJumpToTimestampMs = if (hasSeekableMedia) {
+                { targetMs -> seekRequest = TimelineSeekRequest(targetMs) }
+            } else {
+                null
+            }
         )
+
+        // J.A.R.V.I.S. Recommended Follow-Up Questions (one-tap load into Live Scanner)
+        if (report.followUpQuestions.isNotEmpty()) {
+            HoloPanel(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("report_followup_questions_card"),
+                accent = CyanPulse,
+                contentPadding = 14.dp
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = CyanPulse,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "J.A.R.V.I.S. RECOMMENDED FOLLOW-UP QUESTIONS",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = CyanPulse
+                        )
+                    }
+                    report.followUpQuestions.take(3).forEachIndexed { idx, followUp ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = ObsidianElevated,
+                            border = BorderStroke(1.dp, CyanPulse.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "${idx + 1}. $followUp",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = { onAskFollowUp(followUp) },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("ask_followup_button_$idx"),
+                                    shape = HoloButtonShape,
+                                    border = BorderStroke(1.dp, CyanPulse.copy(alpha = 0.7f))
+                                ) {
+                                    Text(
+                                        text = "Ask Next",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = CyanPulse
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Cross-Session Subject Dossier & Personal Baseline History
+        if (activeSubjectDossier != null && activeSubjectDossier.scanCount > 0) {
+            HoloPanel(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("subject_dossier_history_card"),
+                accent = CyberMagenta,
+                contentPadding = 14.dp
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.History,
+                                contentDescription = null,
+                                tint = CyberMagenta,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "SUBJECT DOSSIER // ${activeSubjectDossier.fullName.uppercase(Locale.US)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = CyberMagenta,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = CyberMagenta.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, CyberMagenta.copy(alpha = 0.5f))
+                        ) {
+                            Text(
+                                text = "${activeSubjectDossier.scanCount} SCANS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CyberMagenta,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "Personal Baseline: Pupil %.2f • Blink %.0f/m • Pitch %.0f Hz • Historical Avg %d%% Truth / %d%% Lie",
+                            activeSubjectDossier.avgPupilRatio,
+                            activeSubjectDossier.avgBlinkRatePerMin,
+                            activeSubjectDossier.avgVoicePitchHz,
+                            activeSubjectDossier.avgTruthPercent,
+                            activeSubjectDossier.avgLiePercent
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    activeSubjectDossier.statementHistory.take(3).forEachIndexed { idx, rec ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = ObsidianVoid.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, ObsidianBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Session #${activeSubjectDossier.scanCount - idx} • ${rec.verdictBand} (${rec.truthPercent}%T / ${rec.liePercent}%L)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (rec.liePercent >= 55) CrimsonAlert else EmeraldSignal
+                                )
+                                Text(
+                                    text = "Q: ${rec.question}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Factual Estimates & Quantitative Evidence Breakdown
         if (report.factualEstimates.isNotEmpty()) {

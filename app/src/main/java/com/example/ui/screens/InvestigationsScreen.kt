@@ -55,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -78,6 +79,7 @@ import com.example.ui.components.FuturisticBackdrop
 import com.example.ui.components.HoloButtonShape
 import com.example.ui.components.HoloCardShape
 import com.example.ui.components.HoloPanel
+import com.example.ui.components.TimelineSeekRequest
 import com.example.ui.theme.AmberCaution
 import com.example.ui.theme.CrimsonAlert
 import com.example.ui.theme.CyberMagenta
@@ -812,6 +814,9 @@ private fun InvestigationDossierDetailView(
         InvestigationStatus.CLOSED -> EmeraldSignal
     }
     val hasScanVerdict = item.verdictBand.isNotBlank() && item.verdictBand != "Pending Scan"
+    var seekRequest by remember(item.id) { mutableStateOf<TimelineSeekRequest?>(null) }
+    var seekNonce by remember(item.id) { mutableLongStateOf(0L) }
+    val hasSeekableMedia = item.mediaType != EvidenceMediaType.NONE && item.mediaFileName.isNotBlank()
 
     Column(
         modifier = Modifier
@@ -881,11 +886,13 @@ private fun InvestigationDossierDetailView(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-        // Archived Video or Live Scan Audio + Face Snapshot Replay
+        // Archived Video or Live Scan Audio + Face Snapshot Replay (with interactive Red-Flag Timeline)
         EvidenceMediaSection(
             mediaType = item.mediaType,
             mediaFileName = item.mediaFileName,
-            snapshotFileName = item.snapshotFileName
+            snapshotFileName = item.snapshotFileName,
+            detailedLog = item.detailedLog,
+            seekRequest = seekRequest
         )
 
         // Truth / Lie Summary Snapshot
@@ -952,11 +959,19 @@ private fun InvestigationDossierDetailView(
             }
         }
 
-        // Detailed AI Q&A Investigation Log
+        // Detailed AI Q&A Investigation Log (clickable timestamps seek evidence media)
         DetailedInvestigationLogCard(
             questionAsked = item.question,
             subjectResponse = item.subjectResponse,
-            detailedLog = item.detailedLog
+            detailedLog = item.detailedLog,
+            onJumpToTimestampMs = if (hasSeekableMedia) {
+                { targetMs ->
+                    seekNonce += 1L
+                    seekRequest = TimelineSeekRequest(targetMs = targetMs, requestId = seekNonce)
+                }
+            } else {
+                null
+            }
         )
 
         // Investigator Notes

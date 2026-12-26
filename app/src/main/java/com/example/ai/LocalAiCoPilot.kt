@@ -169,6 +169,8 @@ class LocalAiCoPilot {
                     latencyMs = elapsed
                 )
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
             LocalAiConnectionResult(
@@ -218,6 +220,8 @@ class LocalAiCoPilot {
                     latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                 )
                 return@withContext parsed
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Local AI server unreachable during live scan; falling back to On-Device Co-Pilot", e)
             }
@@ -264,6 +268,8 @@ class LocalAiCoPilot {
                     fallback = localHeuristic,
                     latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                 )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Local AI server unreachable during video scan; falling back to On-Device Co-Pilot", e)
             }

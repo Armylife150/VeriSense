@@ -53,6 +53,7 @@ import com.example.ui.components.FuturisticBackdrop
 import com.example.ui.components.HoloButtonShape
 import com.example.ui.components.HoloCardShape
 import com.example.ui.components.HoloPanel
+import com.example.ui.components.JarvisArcReactorEmblem
 import com.example.ui.theme.CrimsonAlert
 import com.example.ui.theme.CyanPulse
 import com.example.ui.theme.EmeraldSignal
@@ -106,12 +107,17 @@ fun AuthScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                JarvisArcReactorEmblem(
+                    size = 54.dp,
+                    modifier = Modifier.testTag("auth_jarvis_emblem")
+                )
+
                 Image(
                     painter = painterResource(id = R.drawable.img_biometric_hero_1797699687567),
                     contentDescription = "VeriSense holographic biometric iris emblem",
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(176.dp)
+                        .height(156.dp)
                         .clip(HoloCardShape),
                     contentScale = ContentScale.Crop
                 )
@@ -133,7 +139,7 @@ fun AuthScreen(
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "BIOMETRIC AI LAB • CLOUD SYNC",
+                            text = "J.A.R.V.I.S. BIOMETRIC HUD • CLOUD SYNC",
                             style = MaterialTheme.typography.labelSmall,
                             color = EmeraldSignal
                         )

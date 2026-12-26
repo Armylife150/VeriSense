@@ -7,7 +7,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 
 /**
- * Selectable visual & procedural audio themes for VeriSense.
+ * Selectable visual HUD themes for VeriSense.
+ * Defaults to the signature J.A.R.V.I.S. holographic cyan & Stark gold HUD.
  */
 enum class AppThemeStyle(
     val id: String,
@@ -15,33 +16,40 @@ enum class AppThemeStyle(
     val subtitle: String,
     val badgeLabel: String
 ) {
+    JARVIS_HUD(
+        id = "jarvis_hud",
+        displayName = "J.A.R.V.I.S. HUD",
+        subtitle = "Holographic arc-reactor cyan, Stark gold & sapphire visor HUD",
+        badgeLabel = "MARK VII"
+    ),
     CYBERPUNK_MECHA(
         id = "cyberpunk_mecha",
         displayName = "Cyberpunk Mecha",
-        subtitle = "Neon obsidian HUD & transforming servo audio",
+        subtitle = "Neon obsidian HUD with cyan & magenta accents",
         badgeLabel = "MECHA"
     ),
     STAR_WARS(
         id = "star_wars",
-        displayName = "Star Wars",
-        subtitle = "Kyber plasma blue, Sith crimson & saber/droid audio",
+        displayName = "Galactic Blue",
+        subtitle = "Kyber plasma blue & crimson tactical palette",
         badgeLabel = "GALACTIC"
     ),
     STAR_TREK(
         id = "star_trek",
-        displayName = "Star Trek",
-        subtitle = "Starship LCARS amber/lavender & tricorder audio",
+        displayName = "Starship LCARS",
+        subtitle = "Starship amber, lavender & telemetry teal console",
         badgeLabel = "LCARS"
     ),
     HACKER(
         id = "hacker",
-        displayName = "Hacker",
-        subtitle = "Matrix CRT phosphor green & terminal modem audio",
+        displayName = "Matrix Terminal",
+        subtitle = "Phosphor green CRT command console palette",
         badgeLabel = "ROOT://"
     );
 
     val palette: VeriSensePalette
         get() = when (this) {
+            JARVIS_HUD -> JarvisHudPalette
             CYBERPUNK_MECHA -> CyberpunkMechaPalette
             STAR_WARS -> StarWarsPalette
             STAR_TREK -> StarTrekPalette
@@ -50,7 +58,7 @@ enum class AppThemeStyle(
 
     companion object {
         fun fromId(id: String?): AppThemeStyle {
-            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: CYBERPUNK_MECHA
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: JARVIS_HUD
         }
     }
 }
@@ -82,6 +90,32 @@ data class VeriSensePalette(
     val amberArgb: Int get() = amberCaution.toArgb()
     val crimsonArgb: Int get() = crimsonAlert.toArgb()
 }
+
+/**
+ * Signature J.A.R.V.I.S. (Iron Man HUD) palette: deep Stark visor sapphire void,
+ * glowing holographic arc-reactor cyan, warm titanium-gold secondary accents,
+ * and razor-sharp telemetry ice-white typography.
+ */
+val JarvisHudPalette = VeriSensePalette(
+    voidBg = Color(0xFF020812),
+    surfaceBg = Color(0xFF071626),
+    elevatedBg = Color(0xFF0C223A),
+    borderStroke = Color(0xFF174F73),
+    primaryAccent = Color(0xFF00E5FF),
+    primaryMuted = Color(0xFF00A3C4),
+    primaryContainer = Color(0xFF062C42),
+    secondaryAccent = Color(0xFFFFB300),
+    secondaryContainer = Color(0xFF332304),
+    emeraldSignal = Color(0xFF18F2A6),
+    emeraldContainer = Color(0xFF063326),
+    amberCaution = Color(0xFFFFD54F),
+    amberContainer = Color(0xFF362C08),
+    crimsonAlert = Color(0xFFFF3B5C),
+    crimsonContainer = Color(0xFF3D0C1B),
+    textPrimary = Color(0xFFEAF8FF),
+    textSecondary = Color(0xFF8AB9D6),
+    textTertiary = Color(0xFF4F7B9A)
+)
 
 val CyberpunkMechaPalette = VeriSensePalette(
     voidBg = Color(0xFF06050E),
@@ -172,7 +206,7 @@ val HackerTerminalPalette = VeriSensePalette(
  * immediately recomposes when the user switches themes.
  */
 object ActiveVeriSenseTheme {
-    var style by mutableStateOf(AppThemeStyle.CYBERPUNK_MECHA)
+    var style by mutableStateOf(AppThemeStyle.JARVIS_HUD)
     val palette: VeriSensePalette
         get() = style.palette
 }

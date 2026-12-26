@@ -30,7 +30,6 @@ import android.media.ImageReader
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -48,6 +47,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.toColorInt
+import androidx.core.net.toUri
 import com.example.MainActivity
 import com.example.R
 import com.example.model.EyeTelemetry
@@ -92,7 +94,7 @@ private const val MAX_AUDIO_PCM_BYTES = 16_000 * 2 * 300 // up to 5 min @ 16kHz 
 private const val FRAME_ANALYSIS_INTERVAL_MS = 750L
 private const val MAX_SCREEN_KEYFRAMES = 12
 private const val MAX_SCREEN_EYE_CROPS = 2
-private const val MAX_SCREEN_MOUTH_CROPS = 4
+private const val MAX_SCREEN_MOUTH_CROPS = 6
 
 class ScreenCaptureService : Service() {
 
@@ -329,7 +331,7 @@ class ScreenCaptureService : Service() {
                 handler
             )
 
-            val canDrawOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+            val canDrawOverlay = Settings.canDrawOverlays(this)
             val hudShown = if (enableFloatingHud && canDrawOverlay) {
                 attachFloatingHudOverlay()
             } else {
@@ -581,7 +583,7 @@ class ScreenCaptureService : Service() {
             val rowStride = plane.rowStride
             val rowPadding = rowStride - pixelStride * image.width
             val paddedWidth = image.width + (rowPadding / pixelStride)
-            val rawBmp = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
+            val rawBmp = createBitmap(paddedWidth, image.height)
             rawBmp.copyPixelsFromBuffer(buffer)
             if (paddedWidth != image.width) {
                 val cropped = Bitmap.createBitmap(rawBmp, 0, 0, image.width, image.height)
@@ -644,6 +646,8 @@ class ScreenCaptureService : Service() {
         var trackedPupilDelta = 0f
         var trackedBrow = 0f
         var trackedLipComp = 0f
+        var storedScaledForKey = false
+        var evictedKeyframe: Bitmap? = null
 
         synchronized(lock) {
             totalSampledFrames++
@@ -743,16 +747,21 @@ class ScreenCaptureService : Service() {
                     )
                 )
 
-                // Keep up to 12 evenly distributed keyframes
-                if (sampledKeyframes.size < MAX_SCREEN_KEYFRAMES) {
-                    sampledKeyframes.add(scaledForKey)
-                } else if (totalSampledFrames % 3 == 0) {
-                    val dropIdx = 1 + (totalSampledFrames % (MAX_SCREEN_KEYFRAMES - 2))
-                    sampledKeyframes[dropIdx] = scaledForKey
+                // Keep up to 12 evenly distributed keyframes without leaking replaced/unused bitmaps
+                if (!isStopping.get()) {
+                    if (sampledKeyframes.size < MAX_SCREEN_KEYFRAMES) {
+                        sampledKeyframes.add(scaledForKey)
+                        storedScaledForKey = true
+                    } else if (totalSampledFrames % 3 == 0) {
+                        val dropIdx = 1 + (totalSampledFrames % (MAX_SCREEN_KEYFRAMES - 2))
+                        evictedKeyframe = sampledKeyframes[dropIdx]
+                        sampledKeyframes[dropIdx] = scaledForKey
+                        storedScaledForKey = true
+                    }
                 }
 
                 // Collect up to 2 binocular eye crops
-                if (binocularEyeCrops.size < MAX_SCREEN_EYE_CROPS && leftEyeRect != null && rightEyeRect != null) {
+                if (!isStopping.get() && binocularEyeCrops.size < MAX_SCREEN_EYE_CROPS && leftEyeRect != null && rightEyeRect != null) {
                     val combined = Rect(
                         min(leftEyeRect.left, rightEyeRect.left),
                         min(leftEyeRect.top, rightEyeRect.top),
@@ -764,8 +773,8 @@ class ScreenCaptureService : Service() {
                     }
                 }
 
-                // Collect up to 4 macro mouth crops
-                if (mouthCrops.size < MAX_SCREEN_MOUTH_CROPS && lipInfo.bounds != null) {
+                // Collect up to 6 macro mouth crops
+                if (!isStopping.get() && mouthCrops.size < MAX_SCREEN_MOUTH_CROPS && lipInfo.bounds != null) {
                     videoAnalyzer.cropPaddedBitmap(frameBitmap, lipInfo.bounds, 0.42f)?.let {
                         mouthCrops.add(it)
                     }
@@ -803,8 +812,9 @@ class ScreenCaptureService : Service() {
                 )
             } else {
                 // Keep a fallback screen keyframe if none captured yet
-                if (sampledKeyframes.isEmpty()) {
+                if (!isStopping.get() && sampledKeyframes.isEmpty()) {
                     sampledKeyframes.add(scaledForKey)
+                    storedScaledForKey = true
                 }
             }
         }
@@ -818,6 +828,7 @@ class ScreenCaptureService : Service() {
             probableOutcome.liePercent >= 34 -> palette.amberArgb
             else -> palette.emeraldArgb
         }
+        val identifiedName = ScreenCaptureStateHolder.identifiedSubject.value?.fullName?.trim().orEmpty()
         val annotatedPreview = renderAnnotatedTrackingPreview(
             frameBitmap = frameBitmap,
             allFaceBoxes = faces.map { it.boundingBox },
@@ -833,15 +844,27 @@ class ScreenCaptureService : Service() {
                 "Scanning screen…"
             },
             accentColor = trackingAccent,
-            secondaryColor = palette.secondaryArgb
+            secondaryColor = palette.secondaryArgb,
+            identifiedSubjectName = identifiedName
         )
 
-        if (scaledForKey !== frameBitmap) {
+        evictedKeyframe?.let { old ->
+            if (old !== scaledForKey && old !== frameBitmap && !old.isRecycled) {
+                old.recycle()
+            }
+        }
+        if (!storedScaledForKey && scaledForKey !== frameBitmap && !scaledForKey.isRecycled) {
+            scaledForKey.recycle()
+        }
+        if (!(storedScaledForKey && scaledForKey === frameBitmap) && !frameBitmap.isRecycled) {
             frameBitmap.recycle()
         }
 
         val subjectLabel = when {
+            primaryFace == null && identifiedName.isNotBlank() -> "ID LOCK: $identifiedName • Scanning video…"
             primaryFace == null -> "No face locked — play YouTube or News"
+            identifiedName.isNotBlank() && faces.size == 1 -> "ID LOCK: $identifiedName (1 face locked)"
+            identifiedName.isNotBlank() -> "ID LOCK: $identifiedName (${faces.size} faces visible)"
             faces.size == 1 -> "Speaker #1 Locked (1 face on screen)"
             else -> "Primary Speaker Locked (${faces.size} faces visible)"
         }
@@ -959,7 +982,7 @@ class ScreenCaptureService : Service() {
             val avgArticulation = lipArticulationDeltas.takeIf { it.isNotEmpty() }?.average()?.toFloat() ?: 0f
 
             val meta = VideoImportMetadata(
-                uri = Uri.parse("content://verisense.screen.capture/live"),
+                uri = "content://verisense.screen.capture/live".toUri(),
                 displayName = "Live Screen Watch (${formatDurationClock((elapsedMs / 1000L).toInt())})",
                 mimeType = "video/mp4",
                 durationMs = elapsedMs,
@@ -1075,12 +1098,7 @@ class ScreenCaptureService : Service() {
         mediaProjection = null
 
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-            } else {
-                @Suppress("DEPRECATION")
-                stopForeground(true)
-            }
+            stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: Exception) {
         }
     }
@@ -1192,24 +1210,29 @@ class ScreenCaptureService : Service() {
             hudHeaderText?.setTextColor(palette.primaryArgb)
             hudWhoText?.setTextColor(palette.primaryArgb)
             hudTogglePreviewBtn?.setTextColor(palette.primaryArgb)
-            hudHeaderText?.text = String.format(
-                Locale.US,
-                "VERISENSE LIVE • %s / %s",
+            hudHeaderText?.text = getString(
+                R.string.hud_live_header_fmt,
                 formatDurationClock(state.elapsedSec),
                 formatDurationClock(state.targetDurationSec)
             )
             if (previewBitmap != null && !previewBitmap.isRecycled) {
                 hudPreviewImage?.setImageBitmap(previewBitmap)
             }
-            hudWhoText?.text = "WHO: ${state.trackedSubjectLabel}"
-            hudTrackingText?.text = "TRACKING: ${state.trackedTargetsSummary}"
-            hudSeeingText?.text = "AI SEEING: " + state.liveObservations.take(2).joinToString(" • ")
-                .ifBlank { "Scanning screen…" }
+            hudWhoText?.text = getString(R.string.hud_who_fmt, state.trackedSubjectLabel)
+            hudTrackingText?.text = getString(R.string.hud_tracking_fmt, state.trackedTargetsSummary)
+            val seeingSummary = state.liveObservations.take(2).joinToString(" • ")
+                .ifBlank { getString(R.string.hud_scanning_screen) }
+            hudSeeingText?.text = getString(R.string.hud_seeing_fmt, seeingSummary)
             hudOutcomeText?.setTextColor(accentColor)
             hudOutcomeText?.text = if (state.faceDetected) {
-                "${state.probableOutcomeLabel.uppercase()} • T ${state.probableTruthPercent}% / L ${state.probableLiePercent}%"
+                getString(
+                    R.string.hud_outcome_fmt,
+                    state.probableOutcomeLabel.uppercase(),
+                    state.probableTruthPercent,
+                    state.probableLiePercent
+                )
             } else {
-                "PLAY YOUTUBE OR NEWS VIDEO…"
+                getString(R.string.hud_play_video_prompt)
             }
         }
     }
@@ -1261,7 +1284,7 @@ class ScreenCaptureService : Service() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             val headerTv = TextView(this).apply {
-                text = "VERISENSE LIVE • 00:00"
+                text = getString(R.string.hud_live_header_initial)
                 setTextColor(palette.primaryArgb)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                 paint.isFakeBoldText = true
@@ -1270,7 +1293,7 @@ class ScreenCaptureService : Service() {
             hudHeaderText = headerTv
 
             val toggleViewBtn = TextView(this).apply {
-                text = "MINI"
+                text = getString(R.string.hud_toggle_mini)
                 contentDescription = "Toggle live AI tracking preview window"
                 setTextColor(palette.primaryArgb)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
@@ -1283,7 +1306,7 @@ class ScreenCaptureService : Service() {
                     hudPreviewImage?.visibility = if (isFloatingPreviewExpanded) View.VISIBLE else View.GONE
                     hudWhoText?.visibility = if (isFloatingPreviewExpanded) View.VISIBLE else View.GONE
                     hudTrackingText?.visibility = if (isFloatingPreviewExpanded) View.VISIBLE else View.GONE
-                    text = if (isFloatingPreviewExpanded) "MINI" else "VIEW"
+                    text = getString(if (isFloatingPreviewExpanded) R.string.hud_toggle_mini else R.string.hud_toggle_view)
                 }
             }
             hudTogglePreviewBtn = toggleViewBtn
@@ -1291,7 +1314,7 @@ class ScreenCaptureService : Service() {
             val closeBtn = TextView(this).apply {
                 text = "✕"
                 contentDescription = "Cancel live screen watch"
-                setTextColor(Color.parseColor("#CBD5E1"))
+                setTextColor("#CBD5E1".toColorInt())
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 gravity = Gravity.CENTER
                 minWidth = dpToPx(48f)
@@ -1306,7 +1329,7 @@ class ScreenCaptureService : Service() {
             val previewFrameBg = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dpToPx(8f).toFloat()
-                setColor(Color.parseColor("#FF050810"))
+                setColor("#FF050810".toColorInt())
                 setStroke(dpToPx(1f), palette.primaryArgb)
             }
             val previewIv = ImageView(this).apply {
@@ -1324,7 +1347,7 @@ class ScreenCaptureService : Service() {
             hudPreviewImage = previewIv
 
             val whoTv = TextView(this).apply {
-                text = "WHO: Scanning screen for speaker…"
+                text = getString(R.string.hud_who_initial)
                 setTextColor(palette.primaryArgb)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                 paint.isFakeBoldText = true
@@ -1333,8 +1356,8 @@ class ScreenCaptureService : Service() {
             hudWhoText = whoTv
 
             val trackingTv = TextView(this).apply {
-                text = "TRACKING: Eyes • Pupils • Lips • Voice"
-                setTextColor(Color.parseColor("#CBD5E1"))
+                text = getString(R.string.hud_tracking_initial)
+                setTextColor("#CBD5E1".toColorInt())
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
                 maxLines = 2
                 setPadding(0, dpToPx(2f), 0, dpToPx(2f))
@@ -1342,7 +1365,7 @@ class ScreenCaptureService : Service() {
             hudTrackingText = trackingTv
 
             val seeingTv = TextView(this).apply {
-                text = "AI SEEING: Watching screen…"
+                text = getString(R.string.hud_seeing_initial)
                 setTextColor(Color.WHITE)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                 maxLines = 2
@@ -1350,7 +1373,7 @@ class ScreenCaptureService : Service() {
             hudSeeingText = seeingTv
 
             val outcomeTv = TextView(this).apply {
-                text = "PLAY YOUTUBE OR NEWS VIDEO…"
+                text = getString(R.string.hud_play_video_prompt)
                 setTextColor(palette.emeraldArgb)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 paint.isFakeBoldText = true
@@ -1364,7 +1387,7 @@ class ScreenCaptureService : Service() {
                 setColor(palette.primaryArgb)
             }
             val analyzeBtn = TextView(this).apply {
-                text = "STOP & ANALYZE"
+                text = getString(R.string.hud_stop_analyze_caps)
                 contentDescription = "Stop watching screen and run full AI deception analysis"
                 setTextColor(palette.voidBgArgb)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -1465,13 +1488,14 @@ internal fun renderAnnotatedTrackingPreview(
     viseme: String,
     outcomeLabel: String,
     accentColor: Int,
-    secondaryColor: Int
+    secondaryColor: Int,
+    identifiedSubjectName: String = ""
 ): Bitmap {
     val outW = 320
     val outH = 192
-    val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+    val out = createBitmap(outW, outH)
     val canvas = Canvas(out)
-    canvas.drawColor(Color.parseColor("#FF050810"))
+    canvas.drawColor("#FF020812".toColorInt())
 
     val srcW = frameBitmap.width.coerceAtLeast(1)
     val srcH = frameBitmap.height.coerceAtLeast(1)
@@ -1582,9 +1606,35 @@ internal fun renderAnnotatedTrackingPreview(
         }
     }
 
+    // Flock-camera style top identification plate baked onto the live tracking window when a subject name is locked
+    val cleanName = identifiedSubjectName.trim()
+    if (cleanName.isNotBlank()) {
+        val tagText = "ID LOCK // ${cleanName.uppercase()}".take(34)
+        val tagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = "#FF00E5FF".toColorInt()
+            textSize = 11.5f
+            isFakeBoldText = true
+        }
+        val textWidth = tagTextPaint.measureText(tagText)
+        val plateRight = (textWidth + 18f).coerceAtMost(outW - 6f)
+        val plateBg = Paint().apply {
+            color = Color.argb(215, 2, 12, 24)
+            style = Paint.Style.FILL
+        }
+        val plateStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = secondaryColor
+            style = Paint.Style.STROKE
+            strokeWidth = 1.6f
+        }
+        val plateRect = RectF(6f, 5f, plateRight, 25f)
+        canvas.drawRoundRect(plateRect, 5f, 5f, plateBg)
+        canvas.drawRoundRect(plateRect, 5f, 5f, plateStroke)
+        canvas.drawText(tagText, 13f, 19f, tagTextPaint)
+    }
+
     // Bottom translucent HUD telemetry bar baked cleanly into the preview frame
     val barBg = Paint().apply {
-        color = Color.argb(185, 6, 8, 16)
+        color = Color.argb(190, 2, 10, 20)
         style = Paint.Style.FILL
     }
     canvas.drawRect(0f, outH - 26f, outW.toFloat(), outH.toFloat(), barBg)
@@ -1597,7 +1647,7 @@ internal fun renderAnnotatedTrackingPreview(
     val footer = if (primaryFaceBox != null) {
         "GAZE:$gazeZone • LIPS:$viseme • $outcomeLabel"
     } else {
-        "AI VISION SCANNING SCREEN • $outcomeLabel"
+        "J.A.R.V.I.S. SCANNING SCREEN • $outcomeLabel"
     }
     canvas.drawText(footer.take(46), 8f, outH - 9f, textPaint)
 

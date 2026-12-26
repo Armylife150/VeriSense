@@ -6,9 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.net.toUri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.model.ActiveIdentifiedSubject
 import com.example.model.ScanPhase
 import com.example.sensors.ScreenCaptureLiveState
 import com.example.sensors.ScreenCaptureService
@@ -103,21 +104,19 @@ fun VideoImportScreen(
     onClearVideo: () -> Unit,
     onQuestionContextChange: (String) -> Unit,
     onAnalyzeVideo: (android.content.Context) -> Unit,
-    screenWatchState: ScreenCaptureLiveState = ScreenCaptureLiveState(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    screenWatchState: ScreenCaptureLiveState = ScreenCaptureLiveState()
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
     var canDrawOverlay by remember {
-        mutableStateOf(
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
-        )
+        mutableStateOf(Settings.canDrawOverlays(context))
     }
 
     val overlaySettingsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
-        canDrawOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+        canDrawOverlay = Settings.canDrawOverlays(context)
     }
 
     val projectionLauncher = rememberLauncherForActivityResult(
@@ -125,7 +124,7 @@ fun VideoImportScreen(
     ) { result ->
         val data = result.data
         if (result.resultCode == Activity.RESULT_OK && data != null) {
-            canDrawOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+            canDrawOverlay = Settings.canDrawOverlays(context)
             val startIntent = ScreenCaptureService.createStartIntent(
                 context = context,
                 resultCode = result.resultCode,
@@ -216,6 +215,7 @@ fun VideoImportScreen(
             // Live Screen Video Watch Panel (YouTube, News, Live Streams)
             LiveScreenWatchPanel(
                 screenWatchState = screenWatchState,
+                identifiedSubject = uiState.activeIdentifiedSubject ?: screenWatchState.identifiedSubject,
                 targetDurationSec = uiState.liveScanDurationSec,
                 canDrawOverlay = canDrawOverlay,
                 isAnalyzing = uiState.scanPhase == ScanPhase.ANALYZING,
@@ -227,13 +227,11 @@ fun VideoImportScreen(
                     context.startService(ScreenCaptureService.createCancelIntent(context))
                 },
                 onRequestOverlayPermission = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:${context.packageName}")
-                        )
-                        overlaySettingsLauncher.launch(intent)
-                    }
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        "package:${context.packageName}".toUri()
+                    )
+                    overlaySettingsLauncher.launch(intent)
                 }
             )
 
@@ -320,7 +318,7 @@ fun VideoImportScreen(
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(ObsidianElevated)
                         ) {
-                            if (video.thumbnail != null) {
+                            if (video.thumbnail != null && !video.thumbnail.isRecycled) {
                                 Image(
                                     bitmap = video.thumbnail.asImageBitmap(),
                                     contentDescription = "Selected video thumbnail",
@@ -539,6 +537,7 @@ fun VideoImportScreen(
 @Composable
 internal fun LiveScreenWatchPanel(
     screenWatchState: ScreenCaptureLiveState,
+    identifiedSubject: ActiveIdentifiedSubject? = screenWatchState.identifiedSubject,
     targetDurationSec: Int,
     canDrawOverlay: Boolean,
     isAnalyzing: Boolean,
@@ -591,6 +590,47 @@ internal fun LiveScreenWatchPanel(
                             style = MaterialTheme.typography.labelSmall,
                             color = accent
                         )
+                    }
+                }
+            }
+
+            if (identifiedSubject != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = CyanPulse.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, CyanPulse.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("screen_watch_flock_id_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(CyanPulse)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ID LOCK // ${identifiedSubject.fullName.uppercase()}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = CyanPulse,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = identifiedSubject.compactSubline.ifBlank { "Flock-ID tag pinned to live tracking feed" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }

@@ -1,6 +1,7 @@
 package com.example.sensors
 
 import android.content.Context
+import androidx.core.content.edit
 import com.example.ai.LocalAiConfig
 import com.example.ai.LocalAiMode
 import com.example.model.AiFeedbackRule
@@ -14,7 +15,9 @@ private const val PREFS_NAME = "verisense_settings"
 private const val KEY_LIVE_SCAN_DURATION_SEC = "live_scan_duration_sec"
 private const val KEY_AI_FEEDBACK_RULES_JSON = "ai_feedback_rules_json"
 private const val KEY_APP_THEME_STYLE = "app_theme_style"
+private const val KEY_JARVIS_DEFAULT_MIGRATED = "jarvis_hud_v4_default_migrated"
 private const val KEY_SOUND_ENABLED = "sound_effects_enabled"
+private const val KEY_VOICE_BRIEFINGS_ENABLED = "jarvis_voice_briefings_enabled"
 private const val KEY_SHOW_LIVE_FACE_LABELS = "show_live_face_labels"
 private const val KEY_LOCAL_AI_ENABLED = "local_ai_enabled"
 private const val KEY_LOCAL_AI_MODE = "local_ai_mode"
@@ -39,15 +42,25 @@ class AppPreferences(context: Context) {
 
     fun setLiveScanDurationSec(seconds: Int) {
         val clamped = seconds.coerceIn(MIN_SCAN_DURATION_SEC, MAX_SCAN_DURATION_SEC)
-        prefs.edit().putInt(KEY_LIVE_SCAN_DURATION_SEC, clamped).apply()
+        prefs.edit { putInt(KEY_LIVE_SCAN_DURATION_SEC, clamped) }
     }
 
     fun getThemeStyle(): AppThemeStyle {
+        if (!prefs.getBoolean(KEY_JARVIS_DEFAULT_MIGRATED, false)) {
+            prefs.edit {
+                putBoolean(KEY_JARVIS_DEFAULT_MIGRATED, true)
+                putString(KEY_APP_THEME_STYLE, AppThemeStyle.JARVIS_HUD.id)
+            }
+            return AppThemeStyle.JARVIS_HUD
+        }
         return AppThemeStyle.fromId(prefs.getString(KEY_APP_THEME_STYLE, null))
     }
 
     fun setThemeStyle(style: AppThemeStyle) {
-        prefs.edit().putString(KEY_APP_THEME_STYLE, style.id).apply()
+        prefs.edit {
+            putBoolean(KEY_JARVIS_DEFAULT_MIGRATED, true)
+            putString(KEY_APP_THEME_STYLE, style.id)
+        }
     }
 
     fun getSoundEnabled(): Boolean {
@@ -55,7 +68,15 @@ class AppPreferences(context: Context) {
     }
 
     fun setSoundEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_SOUND_ENABLED, enabled).apply()
+        prefs.edit { putBoolean(KEY_SOUND_ENABLED, enabled) }
+    }
+
+    fun getVoiceBriefingsEnabled(): Boolean {
+        return prefs.getBoolean(KEY_VOICE_BRIEFINGS_ENABLED, true)
+    }
+
+    fun setVoiceBriefingsEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_VOICE_BRIEFINGS_ENABLED, enabled) }
     }
 
     fun getShowLiveFaceLabels(): Boolean {
@@ -63,7 +84,7 @@ class AppPreferences(context: Context) {
     }
 
     fun setShowLiveFaceLabels(show: Boolean) {
-        prefs.edit().putBoolean(KEY_SHOW_LIVE_FACE_LABELS, show).apply()
+        prefs.edit { putBoolean(KEY_SHOW_LIVE_FACE_LABELS, show) }
     }
 
     fun getLocalAiConfig(): LocalAiConfig {
@@ -79,14 +100,14 @@ class AppPreferences(context: Context) {
     }
 
     fun setLocalAiConfig(config: LocalAiConfig) {
-        prefs.edit()
-            .putBoolean(KEY_LOCAL_AI_ENABLED, config.enabled)
-            .putString(KEY_LOCAL_AI_MODE, config.mode.id)
-            .putString(KEY_LOCAL_AI_ENDPOINT, config.endpointUrl.trim().take(300))
-            .putString(KEY_LOCAL_AI_MODEL_NAME, config.modelName.trim().take(80))
-            .putString(KEY_LOCAL_AI_FILE_NAME, config.localModelFileName.trim().take(180))
-            .putString(KEY_LOCAL_AI_FILE_URI, config.localModelUri.trim().take(400))
-            .apply()
+        prefs.edit {
+            putBoolean(KEY_LOCAL_AI_ENABLED, config.enabled)
+            putString(KEY_LOCAL_AI_MODE, config.mode.id)
+            putString(KEY_LOCAL_AI_ENDPOINT, config.endpointUrl.trim().take(300))
+            putString(KEY_LOCAL_AI_MODEL_NAME, config.modelName.trim().take(80))
+            putString(KEY_LOCAL_AI_FILE_NAME, config.localModelFileName.trim().take(180))
+            putString(KEY_LOCAL_AI_FILE_URI, config.localModelUri.trim().take(400))
+        }
     }
 
     fun getAiFeedbackRules(): List<AiFeedbackRule> {
@@ -136,6 +157,6 @@ class AppPreferences(context: Context) {
                 }
             )
         }
-        prefs.edit().putString(KEY_AI_FEEDBACK_RULES_JSON, arr.toString()).apply()
+        prefs.edit { putString(KEY_AI_FEEDBACK_RULES_JSON, arr.toString()) }
     }
 }

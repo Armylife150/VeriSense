@@ -139,71 +139,80 @@ class FacialOcularAnalyzer(
             return
         }
 
-        val rotation = imageProxy.imageInfo.rotationDegrees
-        val rawW = imageProxy.width
-        val rawH = imageProxy.height
-        val uprightW = if (rotation == 90 || rotation == 270) rawH else rawW
-        val uprightH = if (rotation == 90 || rotation == 270) rawW else rawH
+        try {
+            val rotation = imageProxy.imageInfo.rotationDegrees
+            val rawW = imageProxy.width
+            val rawH = imageProxy.height
+            val uprightW = if (rotation == 90 || rotation == 270) rawH else rawW
+            val uprightH = if (rotation == 90 || rotation == 270) rawW else rawH
 
-        // Copy Y plane (and UV planes only if keyframe snapshot requested) before closing proxy
-        val yPlane = imageProxy.planes[0]
-        val yRowStride = yPlane.rowStride
-        val yPixelStride = yPlane.pixelStride
-        val yBytes = bufferToByteArray(yPlane.buffer)
+            // Copy Y plane (and UV planes only if keyframe snapshot requested) before closing proxy
+            val yPlane = imageProxy.planes[0]
+            val yRowStride = yPlane.rowStride
+            val yPixelStride = yPlane.pixelStride
+            val yBytes = bufferToByteArray(yPlane.buffer)
 
-        val needSnapshot = captureNextKeyframes
-        val needLipCrop = captureNextLipOnly
-        val needUv = needSnapshot || needLipCrop
-        val uBytes = if (needUv && imageProxy.planes.size > 1) bufferToByteArray(imageProxy.planes[1].buffer) else null
-        val vBytes = if (needUv && imageProxy.planes.size > 2) bufferToByteArray(imageProxy.planes[2].buffer) else null
-        val uvRowStride = if (imageProxy.planes.size > 1) imageProxy.planes[1].rowStride else 0
-        val uvPixelStride = if (imageProxy.planes.size > 1) imageProxy.planes[1].pixelStride else 1
+            val needSnapshot = captureNextKeyframes
+            val needLipCrop = captureNextLipOnly
+            val needUv = needSnapshot || needLipCrop
+            val uBytes = if (needUv && imageProxy.planes.size > 1) bufferToByteArray(imageProxy.planes[1].buffer) else null
+            val vBytes = if (needUv && imageProxy.planes.size > 2) bufferToByteArray(imageProxy.planes[2].buffer) else null
+            val uvRowStride = if (imageProxy.planes.size > 1) imageProxy.planes[1].rowStride else 0
+            val uvPixelStride = if (imageProxy.planes.size > 1) imageProxy.planes[1].pixelStride else 1
 
-        val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
-        getOrCreateDetector().process(inputImage)
-            .addOnSuccessListener { faces ->
-                val primaryFace = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
-                if (primaryFace == null) {
-                    onFrameAnalyzed(
-                        VisionFrameOutput(
-                            eyeTelemetry = EyeTelemetry(faceDetected = false),
-                            facialTelemetry = FacialMicroTelemetry()
+            val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
+            getOrCreateDetector().process(inputImage)
+                .addOnSuccessListener { faces ->
+                    val primaryFace = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+                    if (primaryFace == null) {
+                        onFrameAnalyzed(
+                            VisionFrameOutput(
+                                eyeTelemetry = EyeTelemetry(faceDetected = false),
+                                facialTelemetry = FacialMicroTelemetry()
+                            )
                         )
-                    )
-                } else {
-                    val output = extractBiometrics(
-                        face = primaryFace,
-                        uprightW = uprightW,
-                        uprightH = uprightH,
-                        rawW = rawW,
-                        rawH = rawH,
-                        rotation = rotation,
-                        yBytes = yBytes,
-                        yRowStride = yRowStride,
-                        yPixelStride = yPixelStride,
-                        uBytes = uBytes,
-                        vBytes = vBytes,
-                        uvRowStride = uvRowStride,
-                        uvPixelStride = uvPixelStride,
-                        shouldCaptureSnapshots = needSnapshot,
-                        shouldCaptureLipCrop = needLipCrop || needSnapshot
-                    )
-                    if (needSnapshot && output.capturedFaceBitmap != null) {
-                        captureNextKeyframes = false
+                    } else {
+                        val output = extractBiometrics(
+                            face = primaryFace,
+                            uprightW = uprightW,
+                            uprightH = uprightH,
+                            rawW = rawW,
+                            rawH = rawH,
+                            rotation = rotation,
+                            yBytes = yBytes,
+                            yRowStride = yRowStride,
+                            yPixelStride = yPixelStride,
+                            uBytes = uBytes,
+                            vBytes = vBytes,
+                            uvRowStride = uvRowStride,
+                            uvPixelStride = uvPixelStride,
+                            shouldCaptureSnapshots = needSnapshot,
+                            shouldCaptureLipCrop = needLipCrop || needSnapshot
+                        )
+                        if (needSnapshot && output.capturedFaceBitmap != null) {
+                            captureNextKeyframes = false
+                        }
+                        if (needLipCrop && output.capturedMouthCropBitmap != null) {
+                            captureNextLipOnly = false
+                        }
+                        onFrameAnalyzed(output)
                     }
-                    if (needLipCrop && output.capturedMouthCropBitmap != null) {
-                        captureNextLipOnly = false
-                    }
-                    onFrameAnalyzed(output)
                 }
-            }
-            .addOnFailureListener { e ->
-                Log.e(TAG, "ML Kit face detection failed", e)
-            }
-            .addOnCompleteListener {
+                .addOnFailureListener { e ->
+                    Log.e(TAG, "ML Kit face detection failed", e)
+                }
+                .addOnCompleteListener {
+                    imageProxy.close()
+                    isProcessing.set(false)
+                }
+        } catch (e: Exception) {
+            Log.e(TAG, "Camera frame analysis setup failed", e)
+            try {
                 imageProxy.close()
-                isProcessing.set(false)
+            } catch (_: Exception) {
             }
+            isProcessing.set(false)
+        }
     }
 
     private fun extractBiometrics(

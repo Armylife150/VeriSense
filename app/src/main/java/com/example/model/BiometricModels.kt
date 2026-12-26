@@ -207,7 +207,9 @@ data class AiCueAnalysisReport(
     val microExpressions: ModalityBreakdown,
     val breathingAndVoice: ModalityBreakdown,
     val keyCues: List<String>,
-    val calibrationUsed: Boolean
+    val calibrationUsed: Boolean,
+    val followUpQuestions: List<String> = emptyList(),
+    val contradictionAlert: String = ""
 )
 
 enum class ScanPhase {

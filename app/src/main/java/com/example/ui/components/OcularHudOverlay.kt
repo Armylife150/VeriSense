@@ -24,6 +24,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -50,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.example.model.ActiveIdentifiedSubject
 import com.example.model.EyeTelemetry
 import com.example.model.FaceTraceContours
 import com.example.model.LiveTelemetryState
@@ -70,8 +76,8 @@ fun OcularHudOverlay(
     eyeTelemetry: EyeTelemetry,
     scanPhase: ScanPhase,
     showEyeReticle: Boolean,
-    isFullScreen: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isFullScreen: Boolean = false
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "hud_anim")
     val isActiveScan = scanPhase == ScanPhase.SCANNING || scanPhase == ScanPhase.CALIBRATING
@@ -156,13 +162,14 @@ fun OcularHudOverlay(
             canvasH = h
         )
 
-        // Glowing tactical corner frame + localized laser scan beam over face bounding box
+        // Glowing J.A.R.V.I.S. tactical corner frame + radial HUD arcs + localized scan beam over face box
         eyeTelemetry.faceBox?.let { face ->
             drawFaceTargetFrame(
                 face = face,
                 projection = projection,
                 accent = frameAccent,
                 scanFraction = scanLineFraction,
+                rotationDeg = reticleRotation,
                 isActiveScan = isActiveScan
             )
         }
@@ -275,6 +282,7 @@ private fun DrawScope.drawFaceTargetFrame(
     projection: FillCenterProjection,
     accent: Color,
     scanFraction: Float,
+    rotationDeg: Float,
     isActiveScan: Boolean
 ) {
     val topLeft = projection.mapPoint(face.left, face.top)
@@ -285,6 +293,32 @@ private fun DrawScope.drawFaceTargetFrame(
     val bottom = bottomRight.y
     val boxW = (right - left).coerceAtLeast(16f)
     val boxH = (bottom - top).coerceAtLeast(16f)
+
+    // J.A.R.V.I.S. concentric rotating outer targeting arcs around the tracked face
+    val faceCenter = Offset((left + right) / 2f, (top + bottom) / 2f)
+    val hudRadius = (maxOf(boxW, boxH) * 0.62f).coerceAtLeast(36f)
+    val arcTopLeft = Offset(faceCenter.x - hudRadius, faceCenter.y - hudRadius)
+    val arcSize = Size(hudRadius * 2f, hudRadius * 2f)
+    rotate(degrees = rotationDeg * 0.6f, pivot = faceCenter) {
+        drawArc(
+            color = CyanPulse.copy(alpha = 0.42f),
+            startAngle = -35f,
+            sweepAngle = 70f,
+            useCenter = false,
+            topLeft = arcTopLeft,
+            size = arcSize,
+            style = Stroke(width = 2.0f)
+        )
+        drawArc(
+            color = CyberMagenta.copy(alpha = 0.44f),
+            startAngle = 145f,
+            sweepAngle = 70f,
+            useCenter = false,
+            topLeft = arcTopLeft,
+            size = arcSize,
+            style = Stroke(width = 2.0f)
+        )
+    }
 
     // Subtle dashed outer lock border
     drawRoundRect(
@@ -298,7 +332,7 @@ private fun DrawScope.drawFaceTargetFrame(
         )
     )
 
-    // Sharp cyber corner brackets hugging the face target
+    // Sharp J.A.R.V.I.S. corner brackets hugging the face target
     val corner = (boxW * 0.14f).coerceIn(14f, 34f)
     val stroke = 2.8f
     drawLine(accent, Offset(left, top), Offset(left + corner, top), stroke)
@@ -715,11 +749,13 @@ private fun DrawScope.drawGazeCompass(
 fun LiveFaceDiagnosisOverlay(
     telemetry: LiveTelemetryState,
     scanPhase: ScanPhase,
+    modifier: Modifier = Modifier,
     isFullScreen: Boolean = false,
-    modifier: Modifier = Modifier
+    identifiedSubject: ActiveIdentifiedSubject? = null,
+    onClearIdentifiedSubject: (() -> Unit)? = null
 ) {
     val eye = telemetry.eye
-    if (!eye.faceDetected) return
+    if (!eye.faceDetected && identifiedSubject == null) return
 
     val observations = telemetry.liveObservations.ifEmpty { listOf("Steady Gaze", "Calm Baseline") }
     val outcomeAccent = when {
@@ -750,9 +786,9 @@ fun LiveFaceDiagnosisOverlay(
         val bottomSafePx = with(density) { (if (isFullScreen) 232.dp else 118.dp).toPx() }
         val sidePadPx = with(density) { 12.dp.toPx() }
 
-        // Anchor "AI SEEING" label cleanly above (or near) the tracked face bounding box
+        // Anchor "FLOCK ID + AI SEEING" callout cleanly above (or near) the tracked face bounding box
         val faceBox = eye.faceBox
-        val labelOffsetPx = if (faceBox != null && widthPx > 0f && heightPx > 0f) {
+        val labelOffsetPx = if (eye.faceDetected && faceBox != null && widthPx > 0f && heightPx > 0f) {
             val projection = computeFillCenterProjection(
                 frameWidth = eye.frameWidth,
                 frameHeight = eye.frameHeight,
@@ -760,8 +796,8 @@ fun LiveFaceDiagnosisOverlay(
                 canvasH = heightPx
             )
             val faceTopLeft = projection.mapPoint(faceBox.left, faceBox.top)
-            val estLabelW = with(density) { 210.dp.toPx() }
-            val estLabelH = with(density) { 44.dp.toPx() }
+            val estLabelW = with(density) { 236.dp.toPx() }
+            val estLabelH = with(density) { (if (identifiedSubject != null) 88.dp else 46.dp).toPx() }
             val clampedX = faceTopLeft.x.coerceIn(
                 sidePadPx,
                 (widthPx - estLabelW - sidePadPx).coerceAtLeast(sidePadPx)
@@ -776,47 +812,107 @@ fun LiveFaceDiagnosisOverlay(
             IntOffset(sidePadPx.roundToInt(), topSafePx.roundToInt())
         }
 
-        // 1. Face-tracked "AI SEEING" observation callout pill
-        Surface(
+        // 1. Flock-Camera Tactical Subject Identification Plate + "AI SEEING" callout anchored to subject
+        Column(
             modifier = Modifier
                 .offset { labelOffsetPx }
-                .widthIn(max = 260.dp)
-                .testTag("live_ai_seeing_label"),
-            shape = RoundedCornerShape(10.dp),
-            color = ObsidianVoid.copy(alpha = 0.84f),
-            border = BorderStroke(1.dp, observationAccent.copy(alpha = 0.72f))
+                .widthIn(max = 270.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+            if (identifiedSubject != null) {
+                Surface(
+                    modifier = Modifier.testTag("flock_subject_id_plate"),
+                    shape = HoloButtonShape,
+                    color = ObsidianVoid.copy(alpha = 0.90f),
+                    border = BorderStroke(1.3.dp, CyanPulse.copy(alpha = 0.88f))
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(observationAccent)
-                    )
-                    Text(
-                        text = "AI SEEING",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = observationAccent,
-                        maxLines = 1
-                    )
+                    Row(
+                        modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.VerifiedUser,
+                            contentDescription = "Identified subject tag",
+                            tint = CyberMagenta,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                            Text(
+                                text = "ID LOCK // ${identifiedSubject.fullName.uppercase()}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = CyanPulse,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = identifiedSubject.compactSubline,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CyberMagenta,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (onClearIdentifiedSubject != null) {
+                            IconButton(
+                                onClick = onClearIdentifiedSubject,
+                                modifier = Modifier.testTag("clear_feed_subject_id_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Clear subject ID tag from feed",
+                                    tint = Color.White.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
                 }
-                Text(
-                    text = observations.take(3).joinToString(" • "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+            }
+
+            if (eye.faceDetected) {
+                Surface(
+                    modifier = Modifier.testTag("live_ai_seeing_label"),
+                    shape = RoundedCornerShape(10.dp),
+                    color = ObsidianVoid.copy(alpha = 0.84f),
+                    border = BorderStroke(1.dp, observationAccent.copy(alpha = 0.72f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(observationAccent)
+                            )
+                            Text(
+                                text = "J.A.R.V.I.S. SEEING",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = observationAccent,
+                                maxLines = 1
+                            )
+                        }
+                        Text(
+                            text = observations.take(3).joinToString(" • "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
+
+        if (!eye.faceDetected) return@BoxWithConstraints
 
         // 2. Live "PROBABLE OUTCOME" pre-verdict HUD pill (visible while scanning before finishing)
         val outcomeBottomPad = if (isFullScreen) 186.dp else 56.dp

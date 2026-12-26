@@ -41,6 +41,12 @@ fun buildVeriSenseColorScheme(style: AppThemeStyle): ColorScheme {
 
 fun buildVeriSenseShapes(style: AppThemeStyle): Shapes {
     return when (style) {
+        AppThemeStyle.JARVIS_HUD -> Shapes(
+            small = CutCornerShape(6.dp),
+            medium = CutCornerShape(10.dp),
+            large = CutCornerShape(14.dp),
+            extraLarge = CutCornerShape(18.dp)
+        )
         AppThemeStyle.CYBERPUNK_MECHA -> Shapes(
             small = CutCornerShape(topStart = 8.dp, topEnd = 2.dp, bottomEnd = 8.dp, bottomStart = 2.dp),
             medium = CutCornerShape(topStart = 14.dp, topEnd = 4.dp, bottomEnd = 14.dp, bottomStart = 4.dp),

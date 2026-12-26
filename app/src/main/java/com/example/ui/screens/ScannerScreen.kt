@@ -138,7 +138,9 @@ fun ScannerScreen(
     onStartScan: () -> Unit,
     onStopAndAnalyze: () -> Unit,
     onCancelPhase: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onClearIdentifiedSubject: () -> Unit = {},
+    onSelectFollowUpQuestion: (String) -> Unit = onQuestionChange
 ) {
     val context = LocalContext.current
     var hasCameraPermission by remember {
@@ -199,6 +201,7 @@ fun ScannerScreen(
             onStartScan = onStartScan,
             onStopAndAnalyze = onStopAndAnalyze,
             onCancelPhase = onCancelPhase,
+            onClearIdentifiedSubject = onClearIdentifiedSubject,
             modifier = modifier
         )
         return
@@ -232,9 +235,9 @@ fun ScannerScreen(
                     )
                     Text(
                         text = if (uiState.baseline.isCalibrated) {
-                            "BASELINE LOCKED • OCULAR + VOICE LIVE"
+                            "J.A.R.V.I.S. HUD • BASELINE LOCKED • OCULAR + VOICE"
                         } else {
-                            "CALIBRATE NEUTRAL BASELINE FOR HIGHEST ACCURACY"
+                            "J.A.R.V.I.S. HUD • CALIBRATE BASELINE FOR PRECISION"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (uiState.baseline.isCalibrated) EmeraldSignal else AmberCaution
@@ -299,11 +302,13 @@ fun ScannerScreen(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                if (uiState.showLiveFaceLabels) {
+                if (uiState.showLiveFaceLabels || uiState.activeIdentifiedSubject != null) {
                     LiveFaceDiagnosisOverlay(
                         telemetry = uiState.telemetry,
                         scanPhase = uiState.scanPhase,
                         isFullScreen = false,
+                        identifiedSubject = uiState.activeIdentifiedSubject,
+                        onClearIdentifiedSubject = onClearIdentifiedSubject,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -625,6 +630,100 @@ fun ScannerScreen(
                 }
             }
 
+            // Live J.A.R.V.I.S. Tactical Follow-Up Question Prompter
+            if (uiState.liveFollowUps.isNotEmpty()) {
+                HoloPanel(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("live_followup_prompter_card"),
+                    accent = CyanPulse,
+                    contentPadding = 14.dp
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = CyanPulse,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "J.A.R.V.I.S. TACTICAL FOLLOW-UP PROMPTER",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CyanPulse
+                                )
+                            }
+                            if (uiState.activeSubjectDossier != null && uiState.activeSubjectDossier.scanCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = EmeraldSignal.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, EmeraldSignal.copy(alpha = 0.5f)),
+                                    modifier = Modifier.testTag("scanner_dossier_badge")
+                                ) {
+                                    Text(
+                                        text = "DOSSIER • ${uiState.activeSubjectDossier.scanCount} SCANS",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EmeraldSignal,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "Tap any reactive probe below to load it directly as your next interview question:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        uiState.liveFollowUps.forEachIndexed { idx, prompt ->
+                            val tagColor = when {
+                                prompt.triggerTag.contains("PRIOR", ignoreCase = true) ||
+                                    prompt.triggerTag.contains("WITHHOLD", ignoreCase = true) -> CrimsonAlert
+                                prompt.triggerTag.contains("OCULAR", ignoreCase = true) ||
+                                    prompt.triggerTag.contains("VOCAL", ignoreCase = true) -> AmberCaution
+                                else -> CyanPulse
+                            }
+                            OutlinedButton(
+                                onClick = { onSelectFollowUpQuestion(prompt.question) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("live_followup_chip_$idx"),
+                                shape = HoloButtonShape,
+                                border = BorderStroke(1.dp, tagColor.copy(alpha = 0.55f)),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = prompt.triggerTag,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tagColor
+                                    )
+                                    Text(
+                                        text = prompt.question,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(8.dp))
         }
     }
@@ -641,7 +740,8 @@ private fun FullScreenScannerView(
     onStartScan: () -> Unit,
     onStopAndAnalyze: () -> Unit,
     onCancelPhase: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onClearIdentifiedSubject: () -> Unit = {}
 ) {
     val eye = uiState.telemetry.eye
     val facial = uiState.telemetry.facial
@@ -673,11 +773,13 @@ private fun FullScreenScannerView(
             modifier = Modifier.fillMaxSize()
         )
 
-        if (uiState.showLiveFaceLabels) {
+        if (uiState.showLiveFaceLabels || uiState.activeIdentifiedSubject != null) {
             LiveFaceDiagnosisOverlay(
                 telemetry = uiState.telemetry,
                 scanPhase = uiState.scanPhase,
                 isFullScreen = true,
+                identifiedSubject = uiState.activeIdentifiedSubject,
+                onClearIdentifiedSubject = onClearIdentifiedSubject,
                 modifier = Modifier.fillMaxSize()
             )
         }

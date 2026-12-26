@@ -13,6 +13,7 @@ import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.sqrt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,9 +38,10 @@ class VoiceBreathAnalyzer(
     @Volatile
     private var isRecordingClip: Boolean = false
     private val clipLock = Any()
+    private val dspLock = Any()
     private val pcmBuffer = ByteArrayOutputStream()
 
-    // Rolling trackers for pitch jitter & breath pause cadence
+    // Rolling trackers for pitch jitter & breath pause cadence (guarded by dspLock)
     private var previousPitchHz = 0f
     private var smoothedJitter = 0f
     private var envelopeWindow = FloatArray(160) // ~10s of envelope energy
@@ -119,9 +121,11 @@ class VoiceBreathAnalyzer(
                         appendPcmSamples(samples, readCount)
                     }
 
-                    val telemetry = analyzeFrame(samples, readCount)
+                    val telemetry = synchronized(dspLock) { analyzeFrame(samples, readCount) }
                     onTelemetry(telemetry)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Audio capture loop error", e)
             } finally {
@@ -129,8 +133,13 @@ class VoiceBreathAnalyzer(
                     recorder.stop()
                 } catch (_: Exception) {
                 }
-                recorder.release()
-                audioRecord = null
+                try {
+                    recorder.release()
+                } catch (_: Exception) {
+                }
+                if (audioRecord === recorder) {
+                    audioRecord = null
+                }
             }
         }
     }
@@ -138,16 +147,22 @@ class VoiceBreathAnalyzer(
     fun stop() {
         captureJob?.cancel()
         captureJob = null
+        try {
+            audioRecord?.stop()
+        } catch (_: Exception) {
+        }
         synchronized(clipLock) {
             isRecordingClip = false
             pcmBuffer.reset()
         }
-        previousPitchHz = 0f
-        smoothedJitter = 0f
-        envelopeIdx = 0
-        envelopeFilled = 0
-        breathCycleTimestamps.clear()
-        wasInBreathTrough = false
+        synchronized(dspLock) {
+            previousPitchHz = 0f
+            smoothedJitter = 0f
+            envelopeIdx = 0
+            envelopeFilled = 0
+            breathCycleTimestamps.clear()
+            wasInBreathTrough = false
+        }
     }
 
     private fun appendPcmSamples(samples: ShortArray, count: Int) {

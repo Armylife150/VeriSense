@@ -9,6 +9,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -78,6 +79,9 @@ fun attemptAutoSignIn(
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: NoCredentialException) {
+            Log.d(AUTH_TAG, "No authorized Google credentials available for silent sign-in: ${e.message}")
+            onUnauthenticated()
         } catch (_: Exception) {
             onUnauthenticated()
         }
@@ -124,6 +128,9 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w(AUTH_TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
+        } catch (e: NoCredentialException) {
+            Log.w(AUTH_TAG, "No Google account available for sign-in: ${e.message}", e)
+            onAuthError("No Google account found on this device. Add a Google account in Android Settings to sign in.")
         } catch (e: CancellationException) {
             // Preserve cooperative cancellation on AuthScreen unmount.
             throw e

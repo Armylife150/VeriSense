@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.MediaPlayer
@@ -24,7 +25,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HistoryEdu
 import androidx.compose.material.icons.filled.Movie
@@ -35,8 +39,9 @@ import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -45,8 +50,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,6 +72,7 @@ import com.example.model.DetailedLogEntry
 import com.example.model.EvidenceMediaType
 import com.example.sensors.EvidenceMediaStore
 import com.example.ui.theme.AmberCaution
+import com.example.ui.theme.CrimsonAlert
 import com.example.ui.theme.CyberMagenta
 import com.example.ui.theme.CyanPulse
 import com.example.ui.theme.EmeraldSignal
@@ -74,16 +82,49 @@ import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.SlateTextSecondary
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 private const val TAG = "EvidenceMediaPlayer"
+
+data class TimelineSeekRequest(
+    val targetMs: Int,
+    val requestId: Long = System.nanoTime()
+)
+
+/**
+ * Parses chronological AI log timestamp labels ("00:04", "1:25", "00:01:12", "12s", "4.5s")
+ * into milliseconds for direct seek-to-flag replay.
+ */
+fun parseTimestampLabelToMs(label: String): Int? {
+    val trimmed = label.trim()
+    if (trimmed.isBlank()) return null
+    val colonMatch = Regex("(\\d{1,2}):(\\d{2})(?::(\\d{2}))?").find(trimmed)
+    if (colonMatch != null) {
+        val g1 = colonMatch.groupValues[1].toIntOrNull() ?: return null
+        val g2 = colonMatch.groupValues[2].toIntOrNull() ?: return null
+        val g3 = colonMatch.groupValues[3].toIntOrNull()
+        val totalSec = if (g3 != null) (g1 * 3600) + (g2 * 60) + g3 else (g1 * 60) + g2
+        return (totalSec * 1000).coerceAtLeast(0)
+    }
+    val secMatch = Regex("(\\d+(?:\\.\\d+)?)\\s*s\\b", RegexOption.IGNORE_CASE).find(trimmed)
+    if (secMatch != null) {
+        val sec = secMatch.groupValues[1].toDoubleOrNull() ?: return null
+        return Math.round(sec * 1000.0).toInt().coerceAtLeast(0)
+    }
+    return null
+}
 
 @Composable
 fun EvidenceMediaSection(
     mediaType: EvidenceMediaType,
     mediaFileName: String,
     snapshotFileName: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    detailedLog: List<DetailedLogEntry> = emptyList(),
+    seekRequest: TimelineSeekRequest? = null,
+    onSelectMarkerMs: ((Int) -> Unit)? = null
 ) {
     if (mediaType == EvidenceMediaType.NONE && mediaFileName.isBlank() && snapshotFileName.isBlank()) {
         return
@@ -103,6 +144,9 @@ fun EvidenceMediaSection(
             if (primaryFile != null) {
                 VideoEvidencePlayerCard(
                     videoFile = primaryFile,
+                    detailedLog = detailedLog,
+                    seekRequest = seekRequest,
+                    onSelectMarkerMs = onSelectMarkerMs,
                     modifier = modifier
                 )
             } else {
@@ -119,6 +163,9 @@ fun EvidenceMediaSection(
                 LiveCaptureReviewCard(
                     audioFile = primaryFile,
                     snapshotFile = snapshotFile,
+                    detailedLog = detailedLog,
+                    seekRequest = seekRequest,
+                    onSelectMarkerMs = onSelectMarkerMs,
                     modifier = modifier
                 )
             } else {
@@ -137,14 +184,32 @@ fun EvidenceMediaSection(
 @Composable
 private fun VideoEvidencePlayerCard(
     videoFile: File,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    detailedLog: List<DetailedLogEntry> = emptyList(),
+    seekRequest: TimelineSeekRequest? = null,
+    onSelectMarkerMs: ((Int) -> Unit)? = null
 ) {
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var isPrepared by remember { mutableStateOf(false) }
-    var playbackError by remember { mutableStateOf<String?>(null) }
-    var positionMs by remember { mutableIntStateOf(0) }
-    var durationMs by remember { mutableIntStateOf(0) }
+    var videoViewRef by remember(videoFile.absolutePath) { mutableStateOf<VideoView?>(null) }
+    var isPlaying by remember(videoFile.absolutePath) { mutableStateOf(false) }
+    var isPrepared by remember(videoFile.absolutePath) { mutableStateOf(false) }
+    var playbackError by remember(videoFile.absolutePath) { mutableStateOf<String?>(null) }
+    var positionMs by remember(videoFile.absolutePath) { mutableIntStateOf(0) }
+    var durationMs by remember(videoFile.absolutePath) { mutableIntStateOf(0) }
+
+    LaunchedEffect(seekRequest?.requestId, isPrepared) {
+        val req = seekRequest ?: return@LaunchedEffect
+        val vv = videoViewRef ?: return@LaunchedEffect
+        if (!isPrepared || playbackError != null) return@LaunchedEffect
+        val target = if (durationMs > 0) req.targetMs.coerceIn(0, durationMs) else req.targetMs.coerceAtLeast(0)
+        try {
+            vv.seekTo(target)
+            positionMs = target
+            vv.start()
+            isPlaying = true
+        } catch (e: Exception) {
+            Log.w(TAG, "Seek-to-flag failed on video", e)
+        }
+    }
 
     LaunchedEffect(isPlaying, isPrepared) {
         while (isPlaying && isPrepared) {
@@ -226,31 +291,33 @@ private fun VideoEvidencePlayerCard(
                         modifier = Modifier.padding(16.dp)
                     )
                 } else {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            VideoView(ctx).apply {
-                                setVideoURI(Uri.fromFile(videoFile))
-                                setOnPreparedListener { mp ->
-                                    isPrepared = true
-                                    durationMs = mp.duration.coerceAtLeast(0)
-                                    // Show first frame cleanly before user hits play
-                                    seekTo(1)
+                    key(videoFile.absolutePath) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    setVideoURI(Uri.fromFile(videoFile))
+                                    setOnPreparedListener { mp ->
+                                        isPrepared = true
+                                        durationMs = mp.duration.coerceAtLeast(0)
+                                        // Show first frame cleanly before user hits play
+                                        seekTo(1)
+                                    }
+                                    setOnCompletionListener {
+                                        isPlaying = false
+                                        positionMs = durationMs
+                                    }
+                                    setOnErrorListener { _, what, extra ->
+                                        Log.w(TAG, "VideoView playback error what=$what extra=$extra")
+                                        isPlaying = false
+                                        playbackError = "Video codec preview unavailable on this device."
+                                        true
+                                    }
+                                    videoViewRef = this
                                 }
-                                setOnCompletionListener {
-                                    isPlaying = false
-                                    positionMs = durationMs
-                                }
-                                setOnErrorListener { _, what, extra ->
-                                    Log.w(TAG, "VideoView playback error what=$what extra=$extra")
-                                    isPlaying = false
-                                    playbackError = "Video codec preview unavailable on this device."
-                                    true
-                                }
-                                videoViewRef = this
                             }
-                        }
-                    )
+                        )
+                    }
                 }
             }
 
@@ -329,6 +396,26 @@ private fun VideoEvidencePlayerCard(
                     )
                 }
             }
+
+            if (detailedLog.isNotEmpty()) {
+                InteractiveRedFlagTimelineBar(
+                    detailedLog = detailedLog,
+                    currentPositionMs = positionMs,
+                    durationMs = durationMs,
+                    onJumpToMs = { targetMs ->
+                        val vv = videoViewRef
+                        val clamped = if (durationMs > 0) targetMs.coerceIn(0, durationMs) else targetMs.coerceAtLeast(0)
+                        positionMs = clamped
+                        try {
+                            vv?.seekTo(clamped)
+                            vv?.start()
+                            isPlaying = vv != null
+                        } catch (_: Exception) {
+                        }
+                        onSelectMarkerMs?.invoke(clamped)
+                    }
+                )
+            }
         }
     }
 }
@@ -337,22 +424,77 @@ private fun VideoEvidencePlayerCard(
 private fun LiveCaptureReviewCard(
     audioFile: File?,
     snapshotFile: File?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    detailedLog: List<DetailedLogEntry> = emptyList(),
+    seekRequest: TimelineSeekRequest? = null,
+    onSelectMarkerMs: ((Int) -> Unit)? = null
 ) {
-    val snapshotBitmap = remember(snapshotFile?.absolutePath) {
-        snapshotFile?.let { file ->
-            try {
-                BitmapFactory.decodeFile(file.absolutePath)
-            } catch (_: Exception) {
-                null
+    val snapshotBitmap by produceState<Bitmap?>(initialValue = null, key1 = snapshotFile?.absolutePath) {
+        value = snapshotFile?.let { file ->
+            withContext(Dispatchers.IO) {
+                try {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    val rawW = bounds.outWidth
+                    val rawH = bounds.outHeight
+                    if (rawW <= 0 || rawH <= 0) {
+                        null
+                    } else {
+                        var sample = 1
+                        while ((rawW / sample) > 960 || (rawH / sample) > 960) {
+                            sample *= 2
+                        }
+                        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                        BitmapFactory.decodeFile(file.absolutePath, opts)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
             }
         }
     }
 
-    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var positionMs by remember { mutableIntStateOf(0) }
-    var durationMs by remember { mutableIntStateOf(0) }
+    var mediaPlayer by remember(audioFile?.absolutePath) { mutableStateOf<MediaPlayer?>(null) }
+    var isPlaying by remember(audioFile?.absolutePath) { mutableStateOf(false) }
+    var positionMs by remember(audioFile?.absolutePath) { mutableIntStateOf(0) }
+    var durationMs by remember(audioFile?.absolutePath) { mutableIntStateOf(0) }
+
+    fun seekAndPlayAudio(targetMs: Int) {
+        val file = audioFile ?: return
+        try {
+            val mp = mediaPlayer ?: MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                setDataSource(file.absolutePath)
+                prepare()
+                durationMs = duration.coerceAtLeast(0)
+                setOnCompletionListener {
+                    isPlaying = false
+                    positionMs = durationMs
+                }
+                mediaPlayer = this
+            }
+            val clamped = if (durationMs > 0) targetMs.coerceIn(0, durationMs) else targetMs.coerceAtLeast(0)
+            mp.seekTo(clamped)
+            positionMs = clamped
+            mp.start()
+            isPlaying = true
+        } catch (e: Exception) {
+            Log.w(TAG, "Audio seek-to-flag failed", e)
+            isPlaying = false
+        }
+    }
+
+    LaunchedEffect(seekRequest?.requestId) {
+        val req = seekRequest ?: return@LaunchedEffect
+        if (audioFile != null) {
+            seekAndPlayAudio(req.targetMs)
+        }
+    }
 
     LaunchedEffect(isPlaying) {
         while (isPlaying) {
@@ -409,9 +551,10 @@ private fun LiveCaptureReviewCard(
                 )
             }
 
-            if (snapshotBitmap != null) {
+            val validSnapshot = snapshotBitmap?.takeIf { !it.isRecycled }
+            if (validSnapshot != null) {
                 Image(
-                    bitmap = snapshotBitmap.asImageBitmap(),
+                    bitmap = validSnapshot.asImageBitmap(),
                     contentDescription = "Captured response face frame",
                     modifier = Modifier
                         .fillMaxWidth()
@@ -497,24 +640,169 @@ private fun LiveCaptureReviewCard(
                                     color = CyanPulse
                                 )
                             }
-                            LinearProgressIndicator(
-                                progress = {
-                                    if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                            Slider(
+                                value = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+                                onValueChange = { fraction ->
+                                    val target = (fraction * durationMs).toInt().coerceIn(0, durationMs)
+                                    positionMs = target
+                                    try {
+                                        mediaPlayer?.seekTo(target)
+                                    } catch (_: Exception) {
+                                    }
                                 },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(50)),
-                                color = CyberMagenta,
-                                trackColor = ObsidianElevated,
-                                strokeCap = StrokeCap.Round
+                                enabled = durationMs > 0,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = CyberMagenta,
+                                    activeTrackColor = CyanPulse,
+                                    inactiveTrackColor = ObsidianElevated
+                                )
                             )
                         }
                     }
                 }
+
+                if (detailedLog.isNotEmpty()) {
+                    InteractiveRedFlagTimelineBar(
+                        detailedLog = detailedLog,
+                        currentPositionMs = positionMs,
+                        durationMs = durationMs,
+                        onJumpToMs = { targetMs ->
+                            seekAndPlayAudio(targetMs)
+                            onSelectMarkerMs?.invoke(targetMs)
+                        }
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+fun InteractiveRedFlagTimelineBar(
+    detailedLog: List<DetailedLogEntry>,
+    currentPositionMs: Int,
+    durationMs: Int,
+    onJumpToMs: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val markers = remember(detailedLog) {
+        detailedLog.mapIndexedNotNull { idx, entry ->
+            val ms = parseTimestampLabelToMs(entry.timestampLabel) ?: (idx * 4000)
+            Triple(idx, ms, entry)
+        }
+    }
+    if (markers.isEmpty()) return
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("interactive_red_flag_timeline"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Flag,
+                contentDescription = null,
+                tint = CrimsonAlert,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = "RED-FLAG TIMELINE • TAP ANY MARKER TO JUMP",
+                style = MaterialTheme.typography.labelSmall,
+                color = CyanPulse
+            )
+        }
+
+        // Visual proportion heat-bar showing where flags fall along the clip
+        val spanMs = maxOf(durationMs, markers.maxOf { it.second }, 1000)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(50))
+                .background(ObsidianElevated),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            markers.forEachIndexed { idx, (_, ms, entry) ->
+                val accent = cueFlagAccentColor(entry.cueFlag)
+                val segWeight = if (markers.size == 1) 1f else {
+                    val nextMs = markers.getOrNull(idx + 1)?.second ?: spanMs
+                    ((nextMs - ms).coerceAtLeast(1000).toFloat() / spanMs.toFloat()).coerceIn(0.12f, 1f)
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(segWeight)
+                        .fillMaxHeight()
+                        .padding(horizontal = 1.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(accent.copy(alpha = 0.85f))
+                )
+            }
+        }
+
+        // Tappable high-precision timestamp marker chips (>= 48.dp touch height)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            markers.forEach { (idx, ms, entry) ->
+                val accent = cueFlagAccentColor(entry.cueFlag)
+                val isNearCurrent = kotlin.math.abs(currentPositionMs - ms) <= 2200 && currentPositionMs > 0
+                val label = entry.cueFlag.ifBlank { "Step ${idx + 1}" }
+                OutlinedButton(
+                    onClick = { onJumpToMs(ms) },
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("red_flag_marker_$idx"),
+                    shape = HoloButtonShape,
+                    border = BorderStroke(
+                        if (isNearCurrent) 1.5.dp else 1.dp,
+                        accent.copy(alpha = if (isNearCurrent) 1f else 0.72f)
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = accent.copy(alpha = if (isNearCurrent) 0.22f else 0.10f),
+                        contentColor = accent
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "${entry.timestampLabel} • $label",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun cueFlagAccentColor(cueFlag: String) = when {
+    cueFlag.contains("calm", ignoreCase = true) ||
+        cueFlag.contains("steady", ignoreCase = true) ||
+        cueFlag.contains("truth", ignoreCase = true) ||
+        cueFlag.contains("match", ignoreCase = true) -> EmeraldSignal
+    cueFlag.contains("spike", ignoreCase = true) ||
+        cueFlag.contains("strain", ignoreCase = true) ||
+        cueFlag.contains("press", ignoreCase = true) ||
+        cueFlag.contains("delight", ignoreCase = true) ||
+        cueFlag.contains("contradict", ignoreCase = true) ||
+        cueFlag.contains("lie", ignoreCase = true) -> CrimsonAlert
+    cueFlag.isNotBlank() -> AmberCaution
+    else -> CyanPulse
 }
 
 @Composable
@@ -561,7 +849,8 @@ fun DetailedInvestigationLogCard(
     questionAsked: String,
     subjectResponse: String,
     detailedLog: List<DetailedLogEntry>,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onJumpToTimestampMs: ((Int) -> Unit)? = null
 ) {
     if (questionAsked.isBlank() && subjectResponse.isBlank() && detailedLog.isEmpty()) {
         return
@@ -708,7 +997,8 @@ fun DetailedInvestigationLogCard(
                         DetailedLogEntryRow(
                             index = index + 1,
                             entry = entry,
-                            isLast = index == detailedLog.lastIndex
+                            isLast = index == detailedLog.lastIndex,
+                            onJumpToTimestampMs = onJumpToTimestampMs
                         )
                     }
                 }
@@ -721,20 +1011,12 @@ fun DetailedInvestigationLogCard(
 private fun DetailedLogEntryRow(
     index: Int,
     entry: DetailedLogEntry,
-    isLast: Boolean
+    isLast: Boolean,
+    onJumpToTimestampMs: ((Int) -> Unit)? = null
 ) {
-    val cueAccent = when {
-        entry.cueFlag.contains("calm", ignoreCase = true) ||
-            entry.cueFlag.contains("steady", ignoreCase = true) ||
-            entry.cueFlag.contains("truth", ignoreCase = true) ||
-            entry.cueFlag.contains("match", ignoreCase = true) -> EmeraldSignal
-        entry.cueFlag.contains("spike", ignoreCase = true) ||
-            entry.cueFlag.contains("strain", ignoreCase = true) ||
-            entry.cueFlag.contains("press", ignoreCase = true) ||
-            entry.cueFlag.contains("delight", ignoreCase = true) ||
-            entry.cueFlag.contains("lie", ignoreCase = true) -> CyberMagenta
-        entry.cueFlag.isNotBlank() -> AmberCaution
-        else -> CyanPulse
+    val cueAccent = cueFlagAccentColor(entry.cueFlag)
+    val jumpMs = remember(entry.timestampLabel, index) {
+        parseTimestampLabelToMs(entry.timestampLabel) ?: ((index - 1) * 4000)
     }
 
     Row(
@@ -785,20 +1067,49 @@ private fun DetailedLogEntryRow(
                     color = CyanPulse
                 )
 
-                if (entry.cueFlag.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = cueAccent.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, cueAccent.copy(alpha = 0.42f))
-                    ) {
-                        Text(
-                            text = entry.cueFlag,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = cueAccent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (entry.cueFlag.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = cueAccent.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, cueAccent.copy(alpha = 0.42f))
+                        ) {
+                            Text(
+                                text = entry.cueFlag,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cueAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    if (onJumpToTimestampMs != null) {
+                        OutlinedButton(
+                            onClick = { onJumpToTimestampMs(jumpMs) },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("jump_to_timestamp_${index - 1}"),
+                            shape = HoloButtonShape,
+                            border = BorderStroke(1.dp, CyanPulse.copy(alpha = 0.6f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = "Jump replay to ${entry.timestampLabel}",
+                                tint = CyanPulse,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "Jump",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CyanPulse
+                            )
+                        }
                     }
                 }
             }

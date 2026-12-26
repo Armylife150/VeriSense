@@ -70,11 +70,16 @@ class AiMemoryRepository(private val db: FirebaseFirestore) {
                 .map { snapshot ->
                     snapshot.documents.mapNotNull { doc -> doc.toAiFeedbackRule() }
                 }
-                .catch { e ->
-                    if (e is FirebaseFirestoreException) {
-                        handleFirestoreError(e, OperationType.LIST, path)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
                     }
-                    throw e
+                    throw error
                 }
         )
     }
@@ -143,7 +148,10 @@ class AiMemoryRepository(private val db: FirebaseFirestore) {
     }
 
     private fun DocumentSnapshot.toAiFeedbackRule(): AiFeedbackRule? {
-        val doc = toObject(FirestoreAiMemoryDoc::class.java) ?: return null
+        val doc = toObject(
+            FirestoreAiMemoryDoc::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+        ) ?: return null
         if (doc.userCorrection.isBlank() || doc.learnedLesson.isBlank()) return null
         return AiFeedbackRule(
             id = id,

@@ -32,11 +32,13 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.FolderSpecial
+import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.FolderSpecial
+import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -72,6 +74,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.audio.JarvisVoiceBriefingEngine
 import com.example.firebase.AiMemoryRepository
 import com.example.firebase.InvestigationRepository
 import com.example.firebase.ScanReportRepository
@@ -82,10 +85,13 @@ import com.example.sensors.AppPreferences
 import com.example.sensors.EvidenceMediaStore
 import com.example.sensors.ScreenCaptureService
 import com.example.sensors.ScreenCaptureStateHolder
+import com.example.sensors.SubjectDossierStore
+import com.example.ui.components.JarvisArcReactorEmblem
 import com.example.ui.components.SettingsDialog
 import com.example.ui.components.formatDurationClock
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.InvestigationsScreen
+import com.example.ui.screens.PersonLookupScreen
 import com.example.ui.screens.ReportScreen
 import com.example.ui.screens.ScannerScreen
 import com.example.ui.screens.VideoImportScreen
@@ -175,6 +181,8 @@ fun VeriSenseRoot() {
                             investigationRepository = InvestigationRepository(context.applicationContext),
                             aiMemoryRepository = AiMemoryRepository(context.applicationContext),
                             evidenceMediaStore = EvidenceMediaStore(context.applicationContext),
+                            voiceBriefingSpeaker = JarvisVoiceBriefingEngine(context.applicationContext),
+                            subjectDossierStore = SubjectDossierStore(context.applicationContext),
                             initialScanDurationSec = prefs.getLiveScanDurationSec(),
                             onSaveScanDuration = prefs::setLiveScanDurationSec,
                             initialLearnedRules = prefs.getAiFeedbackRules(),
@@ -186,7 +194,9 @@ fun VeriSenseRoot() {
                             initialShowLiveFaceLabels = prefs.getShowLiveFaceLabels(),
                             onSaveShowLiveFaceLabels = prefs::setShowLiveFaceLabels,
                             initialSoundEnabled = prefs.getSoundEnabled(),
-                            onSaveSoundEnabled = prefs::setSoundEnabled
+                            onSaveSoundEnabled = prefs::setSoundEnabled,
+                            initialVoiceBriefingsEnabled = prefs.getVoiceBriefingsEnabled(),
+                            onSaveVoiceBriefingsEnabled = prefs::setVoiceBriefingsEnabled
                         )
                     }
                 }
@@ -219,6 +229,8 @@ fun VeriSenseRoot() {
                             reportRepository = null,
                             aiMemoryRepository = null,
                             evidenceMediaStore = EvidenceMediaStore(context.applicationContext),
+                            voiceBriefingSpeaker = JarvisVoiceBriefingEngine(context.applicationContext),
+                            subjectDossierStore = SubjectDossierStore(context.applicationContext),
                             initialScanDurationSec = prefs.getLiveScanDurationSec(),
                             onSaveScanDuration = prefs::setLiveScanDurationSec,
                             initialLearnedRules = prefs.getAiFeedbackRules(),
@@ -230,7 +242,9 @@ fun VeriSenseRoot() {
                             initialShowLiveFaceLabels = prefs.getShowLiveFaceLabels(),
                             onSaveShowLiveFaceLabels = prefs::setShowLiveFaceLabels,
                             initialSoundEnabled = prefs.getSoundEnabled(),
-                            onSaveSoundEnabled = prefs::setSoundEnabled
+                            onSaveSoundEnabled = prefs::setSoundEnabled,
+                            initialVoiceBriefingsEnabled = prefs.getVoiceBriefingsEnabled(),
+                            onSaveVoiceBriefingsEnabled = prefs::setVoiceBriefingsEnabled
                         )
                     }
                 }
@@ -275,6 +289,7 @@ fun VeriSenseApp(
             useFrontCamera = uiState.useFrontCamera,
             showEyeReticle = uiState.showEyeReticle,
             soundEnabled = uiState.soundEnabled,
+            voiceBriefingsEnabled = uiState.voiceBriefingsEnabled,
             selectedTheme = uiState.themeStyle,
             showLiveFaceLabels = uiState.showLiveFaceLabels,
             localAiConfig = uiState.localAiConfig,
@@ -282,6 +297,9 @@ fun VeriSenseApp(
             localAiTestResult = uiState.localAiTestResult,
             onSelectTheme = viewModel::selectTheme,
             onPreviewThemeSound = viewModel::previewThemeSound,
+            onPlaySoundboardEffect = viewModel::playSoundboardEffect,
+            onToggleVoiceBriefings = viewModel::toggleVoiceBriefings,
+            onPreviewVoiceBriefing = viewModel::previewVoiceBriefing,
             onToggleLiveFaceLabels = viewModel::toggleLiveFaceLabels,
             onUpdateLocalAiConfig = viewModel::updateLocalAiConfig,
             onTestLocalAi = viewModel::testLocalAiConnection,
@@ -320,30 +338,43 @@ fun VeriSenseApp(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isSignedIn) EmeraldSignal else AmberCaution)
+                            JarvisArcReactorEmblem(
+                                size = 24.dp,
+                                modifier = Modifier.testTag("topbar_jarvis_emblem")
                             )
-                            Text(
-                                text = stringResource(R.string.app_name).uppercase(),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = CyanPulse
-                            )
-                            Text(
-                                text = "•",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SlateTextSecondary
-                            )
-                            Text(
-                                text = userDisplayName,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
+                            Column(modifier = Modifier.weight(1f, fill = false)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = "${stringResource(R.string.app_name).uppercase()} // J.A.R.V.I.S.",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = CyanPulse,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isSignedIn) EmeraldSignal else AmberCaution)
+                                    )
+                                }
+                                Text(
+                                    text = uiState.activeIdentifiedSubject?.let {
+                                        "ID LOCK: ${it.fullName}"
+                                    } ?: userDisplayName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (uiState.activeIdentifiedSubject != null) {
+                                        CyberMagenta
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -555,6 +586,34 @@ fun VeriSenseApp(
                                 )
                             )
                             NavigationBarItem(
+                                selected = uiState.activeTab == AppTab.LOOKUP,
+                                onClick = { viewModel.selectTab(AppTab.LOOKUP) },
+                                modifier = Modifier.testTag("nav_lookup_tab"),
+                                icon = {
+                                    Icon(
+                                        imageVector = if (uiState.activeTab == AppTab.LOOKUP) {
+                                            Icons.Filled.PersonSearch
+                                        } else {
+                                            Icons.Outlined.PersonSearch
+                                        },
+                                        contentDescription = stringResource(R.string.nav_person_lookup)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = stringResource(R.string.nav_person_lookup),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = CyberMagenta,
+                                    selectedTextColor = CyberMagenta,
+                                    indicatorColor = CyberMagenta.copy(alpha = 0.22f),
+                                    unselectedIconColor = SlateTextSecondary,
+                                    unselectedTextColor = SlateTextSecondary
+                                )
+                            )
+                            NavigationBarItem(
                                 selected = uiState.activeTab == AppTab.REPORT,
                                 onClick = { viewModel.selectTab(AppTab.REPORT) },
                                 modifier = Modifier.testTag("nav_report_tab"),
@@ -669,6 +728,29 @@ fun VeriSenseApp(
                             )
                         )
                         NavigationRailItem(
+                            selected = uiState.activeTab == AppTab.LOOKUP,
+                            onClick = { viewModel.selectTab(AppTab.LOOKUP) },
+                            modifier = Modifier.testTag("nav_lookup_rail"),
+                            icon = {
+                                Icon(
+                                    imageVector = if (uiState.activeTab == AppTab.LOOKUP) {
+                                        Icons.Filled.PersonSearch
+                                    } else {
+                                        Icons.Outlined.PersonSearch
+                                    },
+                                    contentDescription = stringResource(R.string.nav_person_lookup)
+                                )
+                            },
+                            label = { Text(stringResource(R.string.nav_person_lookup)) },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = CyberMagenta,
+                                selectedTextColor = CyberMagenta,
+                                indicatorColor = CyberMagenta.copy(alpha = 0.22f),
+                                unselectedIconColor = SlateTextSecondary,
+                                unselectedTextColor = SlateTextSecondary
+                            )
+                        )
+                        NavigationRailItem(
                             selected = uiState.activeTab == AppTab.REPORT,
                             onClick = { viewModel.selectTab(AppTab.REPORT) },
                             modifier = Modifier.testTag("nav_report_rail"),
@@ -731,6 +813,10 @@ fun VeriSenseApp(
                         onStartScan = viewModel::startLiveScan,
                         onStopAndAnalyze = { viewModel.stopScanAndAnalyze() },
                         onCancelPhase = viewModel::cancelActivePhase,
+                        onClearIdentifiedSubject = viewModel::clearActiveIdentifiedSubject,
+                        onSelectFollowUpQuestion = { q ->
+                            viewModel.applyFollowUpQuestion(q, navigateToScanner = false)
+                        },
                         modifier = Modifier.weight(1f)
                     )
 
@@ -744,6 +830,22 @@ fun VeriSenseApp(
                         modifier = Modifier.weight(1f)
                     )
 
+                    AppTab.LOOKUP -> PersonLookupScreen(
+                        uiState = uiState,
+                        onQueryChange = viewModel::updatePersonLookupQuery,
+                        onSelectPlatform = viewModel::selectPersonLookupPlatform,
+                        onAttachReferenceFrame = viewModel::attachPersonLookupFrame,
+                        onClearReferenceFrame = viewModel::clearPersonLookupFrame,
+                        onRunLookup = viewModel::runPersonLookup,
+                        onPrefillFromLatestReport = {
+                            viewModel.prefillPersonLookupFromReport(null, navigateToLookup = false)
+                        },
+                        onPinCandidateToFeed = viewModel::pinCandidateToLiveFeed,
+                        onClearPinnedSubject = viewModel::clearActiveIdentifiedSubject,
+                        onOpenLiveFeed = { viewModel.selectTab(AppTab.SCANNER) },
+                        modifier = Modifier.weight(1f)
+                    )
+
                     AppTab.REPORT -> ReportScreen(
                         uiState = uiState,
                         onSelectReport = viewModel::selectReport,
@@ -754,6 +856,13 @@ fun VeriSenseApp(
                         onNavigateToScanner = { viewModel.selectTab(AppTab.SCANNER) },
                         onSubmitAiCorrection = viewModel::submitAiCorrection,
                         onDeleteLearnedRule = viewModel::deleteLearnedRule,
+                        onIdentifySubject = { report ->
+                            viewModel.prefillPersonLookupFromReport(report, navigateToLookup = true)
+                        },
+                        onSpeakBriefing = viewModel::speakReportBriefing,
+                        onAskFollowUp = { q ->
+                            viewModel.applyFollowUpQuestion(q, navigateToScanner = true)
+                        },
                         modifier = Modifier.weight(1f)
                     )
 

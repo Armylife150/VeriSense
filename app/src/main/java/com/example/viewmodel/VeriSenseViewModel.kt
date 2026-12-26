@@ -6,17 +6,22 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.FollowUpQuestionGenerator
 import com.example.ai.LocalAiConfig
 import com.example.ai.LocalAiConnectionResult
 import com.example.ai.LocalAiCoPilot
 import com.example.ai.LocalAiSecondOpinion
+import com.example.ai.PersonLookupRepository
+import com.example.ai.TacticalFollowUp
 import com.example.ai.VeriSenseAiRepository
 import com.example.audio.MechaSoundEffect
 import com.example.audio.MechaSoundEngine
 import com.example.audio.SoundPlayer
+import com.example.audio.VoiceBriefingSpeaker
 import com.example.firebase.AiMemoryRepository
 import com.example.firebase.InvestigationRepository
 import com.example.firebase.ScanReportRepository
+import com.example.model.ActiveIdentifiedSubject
 import com.example.model.AiCueAnalysisReport
 import com.example.model.AiFeedbackRule
 import com.example.model.AiReportUiState
@@ -26,6 +31,8 @@ import com.example.model.EyeTelemetry
 import com.example.model.FacialMicroTelemetry
 import com.example.model.InvestigationStatus
 import com.example.model.LiveTelemetryState
+import com.example.model.PersonLookupCandidate
+import com.example.model.PersonLookupUiState
 import com.example.model.SavedInvestigation
 import com.example.model.ScanPhase
 import com.example.model.ScanWindowSummary
@@ -37,6 +44,8 @@ import java.util.UUID
 import com.example.sensors.EvidenceMediaStore
 import com.example.sensors.FacialOcularAnalyzer
 import com.example.sensors.ScreenCaptureStateHolder
+import com.example.sensors.SubjectDossierProfile
+import com.example.sensors.SubjectDossierStore
 import com.example.sensors.VideoFileAnalyzer
 import com.example.sensors.VisionFrameOutput
 import com.example.sensors.VoiceBreathAnalyzer
@@ -45,6 +54,7 @@ import com.example.ui.theme.AppThemeStyle
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -63,6 +73,7 @@ private const val MAX_QUESTION_LENGTH = 300
 enum class AppTab {
     SCANNER,
     VIDEO_IMPORT,
+    LOOKUP,
     REPORT,
     INVESTIGATIONS
 }
@@ -89,7 +100,7 @@ data class VeriSenseUiState(
     val isLoadingVideoMeta: Boolean = false,
     val cloudSyncError: String? = null,
     val soundEnabled: Boolean = true,
-    val themeStyle: AppThemeStyle = AppThemeStyle.CYBERPUNK_MECHA,
+    val themeStyle: AppThemeStyle = AppThemeStyle.JARVIS_HUD,
     val localAiConfig: LocalAiConfig = LocalAiConfig(),
     val isTestingLocalAi: Boolean = false,
     val localAiTestResult: LocalAiConnectionResult? = null,
@@ -97,11 +108,32 @@ data class VeriSenseUiState(
     val learnedAiRules: List<AiFeedbackRule> = emptyList(),
     val isCoachingAi: Boolean = false,
     val lastAiCoachReply: String? = null,
-    val aiCoachError: String? = null
+    val aiCoachError: String? = null,
+    val personLookupQuery: String = "",
+    val personLookupPlatform: String = "All Platforms",
+    val personLookupFrame: Bitmap? = null,
+    val personLookupState: PersonLookupUiState = PersonLookupUiState.Idle,
+    val activeIdentifiedSubject: ActiveIdentifiedSubject? = null,
+    val voiceBriefingsEnabled: Boolean = true,
+    val activeSubjectDossier: SubjectDossierProfile? = null,
+    val allSubjectDossiers: List<SubjectDossierProfile> = emptyList(),
+    val liveFollowUps: List<TacticalFollowUp> = emptyList()
 )
+
+private object NoOpVoiceBriefingSpeaker : VoiceBriefingSpeaker {
+    override var isEnabled: Boolean = false
+    override fun speak(text: String, urgent: Boolean, force: Boolean) = Unit
+    override fun announceTargetLock(subjectName: String, roleOrTitle: String) = Unit
+    override fun announceDeceptionSpike(liePercent: Int, primaryCue: String) = Unit
+    override fun announceVerdictBriefing(report: AiCueAnalysisReport, subjectName: String?, force: Boolean) = Unit
+    override fun previewBriefing() = Unit
+    override fun stop() = Unit
+    override fun release() = Unit
+}
 
 class VeriSenseViewModel(
     private val aiRepository: VeriSenseAiRepository = VeriSenseAiRepository(),
+    private val personLookupRepository: PersonLookupRepository = PersonLookupRepository(),
     private val localAiCoPilot: LocalAiCoPilot = LocalAiCoPilot(),
     private val videoFileAnalyzer: VideoFileAnalyzer = VideoFileAnalyzer(),
     private val reportRepository: ScanReportRepository? = null,
@@ -109,18 +141,22 @@ class VeriSenseViewModel(
     private val aiMemoryRepository: AiMemoryRepository? = null,
     private val evidenceMediaStore: EvidenceMediaStore? = null,
     private val soundPlayer: SoundPlayer = MechaSoundEngine(),
+    private val voiceBriefingSpeaker: VoiceBriefingSpeaker = NoOpVoiceBriefingSpeaker,
+    private val subjectDossierStore: SubjectDossierStore? = null,
     initialScanDurationSec: Int = MIN_SCAN_DURATION_SEC,
     private val onSaveScanDuration: ((Int) -> Unit)? = null,
     initialLearnedRules: List<AiFeedbackRule> = emptyList(),
     private val onSaveLearnedRules: ((List<AiFeedbackRule>) -> Unit)? = null,
-    initialThemeStyle: AppThemeStyle = AppThemeStyle.CYBERPUNK_MECHA,
+    initialThemeStyle: AppThemeStyle = AppThemeStyle.JARVIS_HUD,
     private val onSaveThemeStyle: ((AppThemeStyle) -> Unit)? = null,
     initialLocalAiConfig: LocalAiConfig = LocalAiConfig(),
     private val onSaveLocalAiConfig: ((LocalAiConfig) -> Unit)? = null,
     initialShowLiveFaceLabels: Boolean = true,
     private val onSaveShowLiveFaceLabels: ((Boolean) -> Unit)? = null,
     initialSoundEnabled: Boolean = true,
-    private val onSaveSoundEnabled: ((Boolean) -> Unit)? = null
+    private val onSaveSoundEnabled: ((Boolean) -> Unit)? = null,
+    initialVoiceBriefingsEnabled: Boolean = true,
+    private val onSaveVoiceBriefingsEnabled: ((Boolean) -> Unit)? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -130,10 +166,16 @@ class VeriSenseViewModel(
                 MAX_SCAN_DURATION_SEC
             ),
             soundEnabled = initialSoundEnabled,
+            voiceBriefingsEnabled = initialVoiceBriefingsEnabled,
             showLiveFaceLabels = initialShowLiveFaceLabels,
             themeStyle = initialThemeStyle,
             localAiConfig = initialLocalAiConfig,
-            learnedAiRules = initialLearnedRules.take(25)
+            learnedAiRules = initialLearnedRules.take(25),
+            allSubjectDossiers = subjectDossierStore?.getAllDossiers().orEmpty(),
+            liveFollowUps = FollowUpQuestionGenerator.generateLiveFollowUps(
+                currentQuestion = "",
+                telemetry = LiveTelemetryState()
+            )
         )
     )
     val uiState: StateFlow<VeriSenseUiState> = _uiState.asStateFlow()
@@ -146,12 +188,15 @@ class VeriSenseViewModel(
 
     private var phaseJob: Job? = null
     private var analysisJob: Job? = null
+    private var lookupJob: Job? = null
     private var lastSeriesPushMs = 0L
+    private var lastFollowUpRefreshMs = 0L
 
     init {
         ActiveVeriSenseTheme.style = initialThemeStyle
         soundPlayer.isEnabled = initialSoundEnabled
         soundPlayer.setTheme(initialThemeStyle)
+        voiceBriefingSpeaker.isEnabled = initialVoiceBriefingsEnabled
         if (reportRepository != null) {
             viewModelScope.launch {
                 try {
@@ -248,7 +293,8 @@ class VeriSenseViewModel(
         }
     }
 
-    // Accumulators for calibration and active scan windows
+    // Accumulators for calibration and active scan windows (guarded by accumulatorLock)
+    private val accumulatorLock = Any()
     private val calPupilRatios = mutableListOf<Float>()
     private val calBlinkRates = mutableListOf<Float>()
     private val calBrowTensions = mutableListOf<Float>()
@@ -290,6 +336,50 @@ class VeriSenseViewModel(
         }
     }
 
+    fun toggleVoiceBriefings() {
+        val nextEnabled = !_uiState.value.voiceBriefingsEnabled
+        voiceBriefingSpeaker.isEnabled = nextEnabled
+        _uiState.update { it.copy(voiceBriefingsEnabled = nextEnabled) }
+        onSaveVoiceBriefingsEnabled?.invoke(nextEnabled)
+        if (nextEnabled) {
+            soundPlayer.play(MechaSoundEffect.CALIBRATION_LOCK)
+            voiceBriefingSpeaker.previewBriefing()
+        } else {
+            voiceBriefingSpeaker.stop()
+            soundPlayer.play(MechaSoundEffect.POWER_DOWN)
+        }
+    }
+
+    fun previewVoiceBriefing() {
+        voiceBriefingSpeaker.previewBriefing()
+    }
+
+    fun speakReportBriefing(report: AiCueAnalysisReport) {
+        voiceBriefingSpeaker.announceVerdictBriefing(
+            report = report,
+            subjectName = _uiState.value.activeIdentifiedSubject?.fullName,
+            force = true
+        )
+    }
+
+    fun applyFollowUpQuestion(question: String, navigateToScanner: Boolean = false) {
+        val trimmed = question.trim().take(MAX_QUESTION_LENGTH)
+        if (trimmed.isBlank()) return
+        soundPlayer.play(MechaSoundEffect.UI_SHIFT)
+        _uiState.update { state ->
+            state.copy(
+                questionText = trimmed,
+                activeTab = if (navigateToScanner) AppTab.SCANNER else state.activeTab,
+                liveFollowUps = FollowUpQuestionGenerator.generateLiveFollowUps(
+                    currentQuestion = trimmed,
+                    telemetry = state.telemetry,
+                    identifiedSubject = state.activeIdentifiedSubject,
+                    dossier = state.activeSubjectDossier
+                )
+            )
+        }
+    }
+
     fun updateLiveScanDuration(seconds: Int) {
         if (_uiState.value.scanPhase == ScanPhase.SCANNING) return
         val clamped = seconds.coerceIn(MIN_SCAN_DURATION_SEC, MAX_SCAN_DURATION_SEC)
@@ -309,13 +399,240 @@ class VeriSenseViewModel(
     }
 
     fun previewThemeSound() {
+        playSoundboardEffect(MechaSoundEffect.ANALYZE_DEPLOY)
+    }
+
+    fun playSoundboardEffect(effect: MechaSoundEffect) {
         if (!_uiState.value.soundEnabled) {
             soundPlayer.isEnabled = true
             _uiState.update { it.copy(soundEnabled = true) }
             onSaveSoundEnabled?.invoke(true)
         }
-        soundPlayer.setTheme(_uiState.value.themeStyle)
+        soundPlayer.play(effect)
+    }
+
+    fun updatePersonLookupQuery(query: String) {
+        _uiState.update { it.copy(personLookupQuery = query.take(500)) }
+    }
+
+    fun selectPersonLookupPlatform(platform: String) {
+        soundPlayer.play(MechaSoundEffect.UI_SHIFT)
+        _uiState.update { it.copy(personLookupPlatform = platform) }
+    }
+
+    fun attachPersonLookupFrame(bitmap: Bitmap) {
+        soundPlayer.play(MechaSoundEffect.CALIBRATION_LOCK)
+        _uiState.update { it.copy(personLookupFrame = bitmap) }
+    }
+
+    fun clearPersonLookupFrame() {
+        _uiState.update { it.copy(personLookupFrame = null) }
+    }
+
+    fun prefillPersonLookupFromReport(
+        report: AiCueAnalysisReport?,
+        navigateToLookup: Boolean = false
+    ) {
+        val target = report ?: _uiState.value.sessionReports.firstOrNull()
+        val clues = buildList {
+            target?.question?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+            target?.subjectResponse?.trim()?.takeIf { it.isNotBlank() }?.let { add(it.take(220)) }
+        }.joinToString(" — ").take(480)
+
+        val snapshotFileName = target?.snapshotFileName?.trim().orEmpty()
+        val fallbackFrame = capturedResponseFace ?: capturedBaselineFace
+
+        soundPlayer.play(MechaSoundEffect.UI_SHIFT)
+        _uiState.update { state ->
+            state.copy(
+                personLookupQuery = clues.ifBlank { state.personLookupQuery },
+                personLookupFrame = fallbackFrame ?: state.personLookupFrame,
+                activeTab = if (navigateToLookup) AppTab.LOOKUP else state.activeTab,
+                isFullScreenScanner = if (navigateToLookup) false else state.isFullScreenScanner
+            )
+        }
+
+        if (snapshotFileName.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val decoded = try {
+                    evidenceMediaStore?.resolveExistingFile(snapshotFileName)?.let { file ->
+                        decodeSampledBitmapFile(file.absolutePath, maxDim = 1080)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                if (decoded != null) {
+                    _uiState.update { state -> state.copy(personLookupFrame = decoded) }
+                }
+            }
+        }
+    }
+
+    private fun decodeSampledBitmapFile(path: String, maxDim: Int): Bitmap? {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(path, bounds)
+        val rawW = bounds.outWidth
+        val rawH = bounds.outHeight
+        if (rawW <= 0 || rawH <= 0) return null
+        var sample = 1
+        while ((rawW / sample) > maxDim || (rawH / sample) > maxDim) {
+            sample *= 2
+        }
+        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+        return android.graphics.BitmapFactory.decodeFile(path, opts)
+    }
+
+    fun runPersonLookup() {
+        val state = _uiState.value
+        val clues = state.personLookupQuery.trim()
+        val frame = state.personLookupFrame
+        if (clues.isBlank() && frame == null) return
+
+        val latestReport = state.sessionReports.firstOrNull { it.id == state.selectedReportId }
+            ?: state.sessionReports.firstOrNull()
+        val interviewContext = buildString {
+            if (state.questionText.isNotBlank()) appendLine("Scanner question: ${state.questionText.trim()}")
+            if (state.videoQuestionContext.isNotBlank()) appendLine("Video context: ${state.videoQuestionContext.trim()}")
+            if (latestReport != null) {
+                if (latestReport.question.isNotBlank()) appendLine("Report question: ${latestReport.question.trim()}")
+                if (latestReport.subjectResponse.isNotBlank()) {
+                    appendLine("Spoken/lip-read response: ${latestReport.subjectResponse.trim().take(300)}")
+                }
+            }
+        }.trim()
+
+        lookupJob?.cancel()
         soundPlayer.play(MechaSoundEffect.ANALYZE_DEPLOY)
+        _uiState.update {
+            it.copy(
+                personLookupState = PersonLookupUiState.Searching(
+                    "Scanning public social media & web indexes…"
+                )
+            )
+        }
+
+        lookupJob = viewModelScope.launch {
+            try {
+                val result = personLookupRepository.lookupPerson(
+                    queryClues = clues,
+                    interviewContext = interviewContext,
+                    platformFilter = state.personLookupPlatform,
+                    referenceFrame = frame,
+                    onProgress = { msg ->
+                        _uiState.update {
+                            it.copy(personLookupState = PersonLookupUiState.Searching(msg))
+                        }
+                    }
+                )
+                val topCandidate = result.candidates.firstOrNull()
+                val autoPinned = topCandidate?.let { candidateToFeedSubject(it) }
+                val matchedDossier = autoPinned?.let { subjectDossierStore?.getDossierForName(it.fullName) }
+                if (autoPinned != null) {
+                    ScreenCaptureStateHolder.setIdentifiedSubject(autoPinned)
+                    soundPlayer.play(MechaSoundEffect.CALIBRATION_LOCK)
+                    voiceBriefingSpeaker.announceTargetLock(autoPinned.fullName, autoPinned.roleOrTitle)
+                } else {
+                    soundPlayer.play(MechaSoundEffect.UI_SHIFT)
+                }
+                _uiState.update { cur ->
+                    val resolvedSubject = autoPinned ?: cur.activeIdentifiedSubject
+                    val resolvedDossier = matchedDossier ?: cur.activeSubjectDossier
+                    val seededBaseline = if (!cur.baseline.isCalibrated && resolvedDossier != null && resolvedDossier.scanCount > 0) {
+                        val b = resolvedDossier.toBaselineProfile()
+                        facialAnalyzer.updateBaselinePupilRatio(b.restingPupilRatio)
+                        voiceAnalyzer.updateBaselinePitch(b.restingVoicePitchHz)
+                        b
+                    } else {
+                        cur.baseline
+                    }
+                    cur.copy(
+                        personLookupState = PersonLookupUiState.Success(result),
+                        activeIdentifiedSubject = resolvedSubject,
+                        activeSubjectDossier = resolvedDossier,
+                        baseline = seededBaseline,
+                        liveFollowUps = FollowUpQuestionGenerator.generateLiveFollowUps(
+                            currentQuestion = cur.questionText,
+                            telemetry = cur.telemetry,
+                            identifiedSubject = resolvedSubject,
+                            dossier = resolvedDossier
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "AI Person Lookup failed", e)
+                soundPlayer.play(MechaSoundEffect.POWER_DOWN)
+                _uiState.update {
+                    it.copy(
+                        personLookupState = PersonLookupUiState.Error(
+                            e.localizedMessage ?: "Unable to complete AI person lookup right now."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun pinCandidateToLiveFeed(candidate: PersonLookupCandidate) {
+        val subject = candidateToFeedSubject(candidate)
+        val dossier = subjectDossierStore?.getDossierForName(subject.fullName)
+        ScreenCaptureStateHolder.setIdentifiedSubject(subject)
+        soundPlayer.play(MechaSoundEffect.CALIBRATION_LOCK)
+        voiceBriefingSpeaker.announceTargetLock(subject.fullName, subject.roleOrTitle)
+        _uiState.update { cur ->
+            val seededBaseline = if (!cur.baseline.isCalibrated && dossier != null && dossier.scanCount > 0) {
+                val b = dossier.toBaselineProfile()
+                facialAnalyzer.updateBaselinePupilRatio(b.restingPupilRatio)
+                voiceAnalyzer.updateBaselinePitch(b.restingVoicePitchHz)
+                b
+            } else {
+                cur.baseline
+            }
+            cur.copy(
+                activeIdentifiedSubject = subject,
+                activeSubjectDossier = dossier,
+                baseline = seededBaseline,
+                liveFollowUps = FollowUpQuestionGenerator.generateLiveFollowUps(
+                    currentQuestion = cur.questionText,
+                    telemetry = cur.telemetry,
+                    identifiedSubject = subject,
+                    dossier = dossier
+                )
+            )
+        }
+    }
+
+    fun clearActiveIdentifiedSubject() {
+        ScreenCaptureStateHolder.setIdentifiedSubject(null)
+        soundPlayer.play(MechaSoundEffect.POWER_DOWN)
+        _uiState.update { cur ->
+            cur.copy(
+                activeIdentifiedSubject = null,
+                activeSubjectDossier = null,
+                liveFollowUps = FollowUpQuestionGenerator.generateLiveFollowUps(
+                    currentQuestion = cur.questionText,
+                    telemetry = cur.telemetry,
+                    identifiedSubject = null,
+                    dossier = null
+                )
+            )
+        }
+    }
+
+    private fun candidateToFeedSubject(candidate: PersonLookupCandidate): ActiveIdentifiedSubject {
+        val primaryProfile = candidate.socialProfiles.firstOrNull()
+        val role = listOf(candidate.roleOrTitle, candidate.organization)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .joinToString(" @ ")
+        return ActiveIdentifiedSubject(
+            fullName = candidate.fullName.trim().take(80),
+            roleOrTitle = role.take(90),
+            primaryHandle = primaryProfile?.handleOrTitle?.trim().orEmpty().take(60),
+            confidenceLevel = candidate.confidenceLevel.trim().ifBlank { "Match" },
+            sourcePlatform = primaryProfile?.platform?.trim().orEmpty().ifBlank { "Public Web" }
+        )
     }
 
     fun toggleLiveFaceLabels() {
@@ -373,7 +690,18 @@ class VeriSenseViewModel(
     }
 
     fun updateQuestionText(text: String) {
-        _uiState.update { it.copy(questionText = text.take(MAX_QUESTION_LENGTH)) }
+        val trimmed = text.take(MAX_QUESTION_LENGTH)
+        _uiState.update { state ->
+            state.copy(
+                questionText = trimmed,
+                liveFollowUps = FollowUpQuestionGenerator.generateLiveFollowUps(
+                    currentQuestion = trimmed,
+                    telemetry = state.telemetry,
+                    identifiedSubject = state.activeIdentifiedSubject,
+                    dossier = state.activeSubjectDossier
+                )
+            )
+        }
     }
 
     fun updateVideoQuestionContext(text: String) {
@@ -458,7 +786,8 @@ class VeriSenseViewModel(
                 val report = aiRepository.analyzeImportedVideo(
                     payload = payload,
                     learnedRules = _uiState.value.learnedAiRules,
-                    localCoPilotOpinion = localOpinion
+                    localCoPilotOpinion = localOpinion,
+                    subjectDossier = _uiState.value.activeSubjectDossier
                 ) { msg ->
                     _uiState.update { it.copy(aiReportState = AiReportUiState.Streaming(msg)) }
                 }
@@ -537,7 +866,8 @@ class VeriSenseViewModel(
                 val report = aiRepository.analyzeImportedVideo(
                     payload = payload,
                     learnedRules = _uiState.value.learnedAiRules,
-                    localCoPilotOpinion = localOpinion
+                    localCoPilotOpinion = localOpinion,
+                    subjectDossier = _uiState.value.activeSubjectDossier
                 ) { msg ->
                     _uiState.update { it.copy(aiReportState = AiReportUiState.Streaming(msg)) }
                 }
@@ -939,7 +1269,10 @@ class VeriSenseViewModel(
         }
     }
 
-    private suspend fun persistAndDisplayReport(report: AiCueAnalysisReport) {
+    private suspend fun persistAndDisplayReport(
+        report: AiCueAnalysisReport,
+        scanSummary: ScanWindowSummary? = null
+    ) {
         soundPlayer.play(
             if (report.lieLikelihoodPercent >= 50) {
                 MechaSoundEffect.VERDICT_LIE_ALERT
@@ -947,6 +1280,23 @@ class VeriSenseViewModel(
                 MechaSoundEffect.VERDICT_TRUTH
             }
         )
+        val activeSubject = _uiState.value.activeIdentifiedSubject
+        val updatedDossier = if (activeSubject != null && subjectDossierStore != null) {
+            subjectDossierStore.recordSessionForSubject(
+                subject = activeSubject,
+                report = report,
+                summary = scanSummary
+            )
+        } else {
+            _uiState.value.activeSubjectDossier
+        }
+        val refreshedDossiers = subjectDossierStore?.getAllDossiers() ?: _uiState.value.allSubjectDossiers
+
+        voiceBriefingSpeaker.announceVerdictBriefing(
+            report = report,
+            subjectName = activeSubject?.fullName
+        )
+
         val repo = reportRepository
         if (repo == null) {
             _uiState.update { state ->
@@ -955,7 +1305,9 @@ class VeriSenseViewModel(
                     phaseSeconds = 0,
                     aiReportState = AiReportUiState.Success(report),
                     sessionReports = listOf(report) + state.sessionReports,
-                    selectedReportId = report.id
+                    selectedReportId = report.id,
+                    activeSubjectDossier = updatedDossier,
+                    allSubjectDossiers = refreshedDossiers
                 )
             }
             return
@@ -982,7 +1334,9 @@ class VeriSenseViewModel(
                 aiReportState = AiReportUiState.Success(finalReport),
                 sessionReports = updatedList,
                 selectedReportId = finalReport.id,
-                cloudSyncError = syncErr
+                cloudSyncError = syncErr,
+                activeSubjectDossier = updatedDossier,
+                allSubjectDossiers = refreshedDossiers
             )
         }
     }
@@ -999,13 +1353,15 @@ class VeriSenseViewModel(
         if (_uiState.value.scanPhase != ScanPhase.READY) return
         phaseJob?.cancel()
         soundPlayer.play(MechaSoundEffect.CALIBRATION_START)
-        calPupilRatios.clear()
-        calBlinkRates.clear()
-        calBrowTensions.clear()
-        calLipCompressions.clear()
-        calVoicePitches.clear()
-        calBreathRates.clear()
-        capturedBaselineFace = null
+        synchronized(accumulatorLock) {
+            calPupilRatios.clear()
+            calBlinkRates.clear()
+            calBrowTensions.clear()
+            calLipCompressions.clear()
+            calVoicePitches.clear()
+            calBreathRates.clear()
+            capturedBaselineFace = null
+        }
         facialAnalyzer.resetWindowCounters()
         facialAnalyzer.requestKeyframeCapture()
 
@@ -1026,12 +1382,20 @@ class VeriSenseViewModel(
     }
 
     private fun finishCalibration() {
-        val restingPupil = calPupilRatios.takeIf { it.isNotEmpty() }?.average()?.toFloat() ?: 0.34f
-        val restingBlink = calBlinkRates.takeIf { it.isNotEmpty() }?.average()?.toFloat() ?: 14f
-        val restingBrow = calBrowTensions.takeIf { it.isNotEmpty() }?.average()?.toFloat() ?: 0.24f
-        val restingLip = calLipCompressions.takeIf { it.isNotEmpty() }?.average()?.toFloat() ?: 0.24f
-        val restingPitch = calVoicePitches.takeIf { it.isNotEmpty() }?.average()?.toFloat() ?: 145f
-        val restingBreath = calBreathRates.takeIf { it.isNotEmpty() }?.average()?.toFloat() ?: 14f
+        val restingPupil: Float
+        val restingBlink: Float
+        val restingBrow: Float
+        val restingLip: Float
+        val restingPitch: Float
+        val restingBreath: Float
+        synchronized(accumulatorLock) {
+            restingPupil = calPupilRatios.takeIf { it.isNotEmpty() }?.average()?.toFloat() ?: 0.34f
+            restingBlink = calBlinkRates.takeIf { it.isNotEmpty() }?.average()?.toFloat() ?: 14f
+            restingBrow = calBrowTensions.takeIf { it.isNotEmpty() }?.average()?.toFloat() ?: 0.24f
+            restingLip = calLipCompressions.takeIf { it.isNotEmpty() }?.average()?.toFloat() ?: 0.24f
+            restingPitch = calVoicePitches.takeIf { it.isNotEmpty() }?.average()?.toFloat() ?: 145f
+            restingBreath = calBreathRates.takeIf { it.isNotEmpty() }?.average()?.toFloat() ?: 14f
+        }
 
         facialAnalyzer.updateBaselinePupilRatio(restingPupil)
         voiceAnalyzer.updateBaselinePitch(restingPitch)
@@ -1130,54 +1494,56 @@ class VeriSenseViewModel(
         val facial = currentState.telemetry.facial
         val voice = currentState.telemetry.voice
 
-        val summary = ScanWindowSummary(
-            question = currentState.questionText.trim(),
-            durationSec = elapsedSec,
-            baseline = currentState.baseline,
-            avgPupilRatio = scanPupilRatios.takeIf { it.isNotEmpty() }?.average()?.toFloat()
-                ?: eye.pupilDilationRatio,
-            peakPupilDeltaPercent = if (abs(scanPeakPupilDelta) > abs(eye.pupilBaselineDeltaPercent)) {
-                scanPeakPupilDelta
-            } else {
-                eye.pupilBaselineDeltaPercent
-            },
-            avgBlinkRatePerMin = scanBlinkRates.takeIf { it.isNotEmpty() }?.average()?.toFloat()
-                ?: eye.blinkRatePerMin,
-            rapidSaccadeCount = eye.rapidSaccadeCount,
-            gazeZonesObserved = scanGazeZones.toList(),
-            peakBrowTension = maxOf(scanPeakBrow, facial.browTension),
-            peakLipCompression = maxOf(scanPeakLip, facial.lipCompression),
-            peakLipAperture = maxOf(scanPeakLipAperture, facial.lipAperture),
-            peakMouthAsymmetry = maxOf(scanPeakMouthAsymmetry, facial.mouthAsymmetry),
-            avgLipArticulationRate = scanLipArticulationRates.takeIf { it.isNotEmpty() }?.average()?.toFloat()
-                ?: facial.lipArticulationRate,
-            visemeSequence = synchronized(scanVisemeSequence) { scanVisemeSequence.toList() },
-            microCuesObserved = scanMicroCues.toList(),
-            avgHeadMicroTremor = scanHeadTremors.takeIf { it.isNotEmpty() }?.average()?.toFloat()
-                ?: facial.headMicroTremor,
-            avgBreathRateBpm = scanBreathRates.takeIf { it.isNotEmpty() }?.average()?.toFloat()
-                ?: currentState.telemetry.combinedBreathBpm,
-            peakBreathIrregularity = maxOf(scanPeakBreathIrreg, voice.breathIrregularity),
-            avgPitchHz = scanVoicePitches.takeIf { it.isNotEmpty() }?.average()?.toFloat()
-                ?: voice.pitchHz,
-            peakPitchDeltaPercent = if (abs(scanPeakPitchDelta) > abs(voice.pitchDeltaPercent)) {
-                scanPeakPitchDelta
-            } else {
-                voice.pitchDeltaPercent
-            },
-            avgVocalJitterPercent = scanVocalJitters.takeIf { it.isNotEmpty() }?.average()?.toFloat()
-                ?: voice.vocalJitterPercent,
-            peakSpectralTension = maxOf(scanPeakSpectralTension, voice.spectralTension),
-            responseFaceFrame = capturedResponseFace,
-            closeUpEyeStrip = capturedEyeStrip,
-            lipCropSequence = synchronized(capturedLipCrops) { capturedLipCrops.toList() },
-            recordedAudioWav = wavClip
-        )
-
-        // Release references from ViewModel accumulators once packaged for analysis
-        capturedResponseFace = null
-        capturedEyeStrip = null
-        synchronized(capturedLipCrops) { capturedLipCrops.clear() }
+        val summary = synchronized(accumulatorLock) {
+            val packaged = ScanWindowSummary(
+                question = currentState.questionText.trim(),
+                durationSec = elapsedSec,
+                baseline = currentState.baseline,
+                avgPupilRatio = scanPupilRatios.takeIf { it.isNotEmpty() }?.average()?.toFloat()
+                    ?: eye.pupilDilationRatio,
+                peakPupilDeltaPercent = if (abs(scanPeakPupilDelta) > abs(eye.pupilBaselineDeltaPercent)) {
+                    scanPeakPupilDelta
+                } else {
+                    eye.pupilBaselineDeltaPercent
+                },
+                avgBlinkRatePerMin = scanBlinkRates.takeIf { it.isNotEmpty() }?.average()?.toFloat()
+                    ?: eye.blinkRatePerMin,
+                rapidSaccadeCount = eye.rapidSaccadeCount,
+                gazeZonesObserved = scanGazeZones.toList(),
+                peakBrowTension = maxOf(scanPeakBrow, facial.browTension),
+                peakLipCompression = maxOf(scanPeakLip, facial.lipCompression),
+                peakLipAperture = maxOf(scanPeakLipAperture, facial.lipAperture),
+                peakMouthAsymmetry = maxOf(scanPeakMouthAsymmetry, facial.mouthAsymmetry),
+                avgLipArticulationRate = scanLipArticulationRates.takeIf { it.isNotEmpty() }?.average()?.toFloat()
+                    ?: facial.lipArticulationRate,
+                visemeSequence = scanVisemeSequence.toList(),
+                microCuesObserved = scanMicroCues.toList(),
+                avgHeadMicroTremor = scanHeadTremors.takeIf { it.isNotEmpty() }?.average()?.toFloat()
+                    ?: facial.headMicroTremor,
+                avgBreathRateBpm = scanBreathRates.takeIf { it.isNotEmpty() }?.average()?.toFloat()
+                    ?: currentState.telemetry.combinedBreathBpm,
+                peakBreathIrregularity = maxOf(scanPeakBreathIrreg, voice.breathIrregularity),
+                avgPitchHz = scanVoicePitches.takeIf { it.isNotEmpty() }?.average()?.toFloat()
+                    ?: voice.pitchHz,
+                peakPitchDeltaPercent = if (abs(scanPeakPitchDelta) > abs(voice.pitchDeltaPercent)) {
+                    scanPeakPitchDelta
+                } else {
+                    voice.pitchDeltaPercent
+                },
+                avgVocalJitterPercent = scanVocalJitters.takeIf { it.isNotEmpty() }?.average()?.toFloat()
+                    ?: voice.vocalJitterPercent,
+                peakSpectralTension = maxOf(scanPeakSpectralTension, voice.spectralTension),
+                responseFaceFrame = capturedResponseFace,
+                closeUpEyeStrip = capturedEyeStrip,
+                lipCropSequence = capturedLipCrops.toList(),
+                recordedAudioWav = wavClip
+            )
+            // Release references from ViewModel accumulators once packaged for analysis
+            capturedResponseFace = null
+            capturedEyeStrip = null
+            capturedLipCrops.clear()
+            packaged
+        }
 
         runAiAnalysis(summary)
     }
@@ -1216,7 +1582,8 @@ class VeriSenseViewModel(
                 val report = aiRepository.analyzeScan(
                     summary = summary,
                     learnedRules = _uiState.value.learnedAiRules,
-                    localCoPilotOpinion = localOpinion
+                    localCoPilotOpinion = localOpinion,
+                    subjectDossier = _uiState.value.activeSubjectDossier
                 ) { note ->
                     _uiState.update { it.copy(aiReportState = AiReportUiState.Streaming(note)) }
                 }
@@ -1235,7 +1602,7 @@ class VeriSenseViewModel(
                 } else {
                     report
                 }
-                persistAndDisplayReport(enrichedReport)
+                persistAndDisplayReport(enrichedReport, scanSummary = summary)
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI analysis timed out after failover", e)
                 soundPlayer.play(MechaSoundEffect.POWER_DOWN)
@@ -1267,68 +1634,68 @@ class VeriSenseViewModel(
     }
 
     private fun resetScanAccumulators() {
-        scanPupilRatios.clear()
-        scanPeakPupilDelta = 0f
-        scanBlinkRates.clear()
-        scanGazeZones.clear()
-        scanPeakBrow = 0f
-        scanPeakLip = 0f
-        scanPeakLipAperture = 0f
-        scanPeakMouthAsymmetry = 0f
-        scanLipArticulationRates.clear()
-        synchronized(scanVisemeSequence) { scanVisemeSequence.clear() }
-        scanMicroCues.clear()
-        scanHeadTremors.clear()
-        scanBreathRates.clear()
-        scanPeakBreathIrreg = 0f
-        scanVoicePitches.clear()
-        scanPeakPitchDelta = 0f
-        scanVocalJitters.clear()
-        scanPeakSpectralTension = 0f
-        capturedResponseFace = null
-        capturedEyeStrip = null
-        synchronized(capturedLipCrops) { capturedLipCrops.clear() }
-        smoothedLiveStress = -1f
+        synchronized(accumulatorLock) {
+            scanPupilRatios.clear()
+            scanPeakPupilDelta = 0f
+            scanBlinkRates.clear()
+            scanGazeZones.clear()
+            scanPeakBrow = 0f
+            scanPeakLip = 0f
+            scanPeakLipAperture = 0f
+            scanPeakMouthAsymmetry = 0f
+            scanLipArticulationRates.clear()
+            scanVisemeSequence.clear()
+            scanMicroCues.clear()
+            scanHeadTremors.clear()
+            scanBreathRates.clear()
+            scanPeakBreathIrreg = 0f
+            scanVoicePitches.clear()
+            scanPeakPitchDelta = 0f
+            scanVocalJitters.clear()
+            scanPeakSpectralTension = 0f
+            capturedResponseFace = null
+            capturedEyeStrip = null
+            capturedLipCrops.clear()
+            smoothedLiveStress = -1f
+        }
     }
 
-    private fun onVisionOutput(output: VisionFrameOutput) {
+    internal fun onVisionOutput(output: VisionFrameOutput) {
         val eye = output.eyeTelemetry
         val facial = output.facialTelemetry
         val phase = _uiState.value.scanPhase
 
-        if (phase == ScanPhase.CALIBRATING && eye.faceDetected) {
-            calPupilRatios.add(eye.pupilDilationRatio)
-            if (eye.blinkRatePerMin > 0f) calBlinkRates.add(eye.blinkRatePerMin)
-            calBrowTensions.add(facial.browTension)
-            calLipCompressions.add(facial.lipCompression)
-            if (facial.opticalBreathRateBpm > 0f) calBreathRates.add(facial.opticalBreathRateBpm)
-            output.capturedFaceBitmap?.let { capturedBaselineFace = it }
-        } else if (phase == ScanPhase.SCANNING && eye.faceDetected) {
-            scanPupilRatios.add(eye.pupilDilationRatio)
-            if (abs(eye.pupilBaselineDeltaPercent) > abs(scanPeakPupilDelta)) {
-                scanPeakPupilDelta = eye.pupilBaselineDeltaPercent
-            }
-            if (eye.blinkRatePerMin > 0f) scanBlinkRates.add(eye.blinkRatePerMin)
-            scanGazeZones.add(eye.gazeZone)
-            if (facial.browTension > scanPeakBrow) scanPeakBrow = facial.browTension
-            if (facial.lipCompression > scanPeakLip) scanPeakLip = facial.lipCompression
-            if (facial.lipAperture > scanPeakLipAperture) scanPeakLipAperture = facial.lipAperture
-            if (facial.mouthAsymmetry > scanPeakMouthAsymmetry) scanPeakMouthAsymmetry = facial.mouthAsymmetry
-            if (facial.lipArticulationRate > 0f) scanLipArticulationRates.add(facial.lipArticulationRate)
-            synchronized(scanVisemeSequence) {
+        synchronized(accumulatorLock) {
+            if (phase == ScanPhase.CALIBRATING && eye.faceDetected) {
+                calPupilRatios.add(eye.pupilDilationRatio)
+                if (eye.blinkRatePerMin > 0f) calBlinkRates.add(eye.blinkRatePerMin)
+                calBrowTensions.add(facial.browTension)
+                calLipCompressions.add(facial.lipCompression)
+                if (facial.opticalBreathRateBpm > 0f) calBreathRates.add(facial.opticalBreathRateBpm)
+                output.capturedFaceBitmap?.let { capturedBaselineFace = it }
+            } else if (phase == ScanPhase.SCANNING && eye.faceDetected) {
+                scanPupilRatios.add(eye.pupilDilationRatio)
+                if (abs(eye.pupilBaselineDeltaPercent) > abs(scanPeakPupilDelta)) {
+                    scanPeakPupilDelta = eye.pupilBaselineDeltaPercent
+                }
+                if (eye.blinkRatePerMin > 0f) scanBlinkRates.add(eye.blinkRatePerMin)
+                scanGazeZones.add(eye.gazeZone)
+                if (facial.browTension > scanPeakBrow) scanPeakBrow = facial.browTension
+                if (facial.lipCompression > scanPeakLip) scanPeakLip = facial.lipCompression
+                if (facial.lipAperture > scanPeakLipAperture) scanPeakLipAperture = facial.lipAperture
+                if (facial.mouthAsymmetry > scanPeakMouthAsymmetry) scanPeakMouthAsymmetry = facial.mouthAsymmetry
+                if (facial.lipArticulationRate > 0f) scanLipArticulationRates.add(facial.lipArticulationRate)
                 val vis = facial.visemeState
                 if (vis.isNotBlank() && scanVisemeSequence.size < 12 && scanVisemeSequence.lastOrNull() != vis) {
                     scanVisemeSequence.add(vis)
                 }
-            }
-            scanMicroCues.addAll(facial.activeMicroCues)
-            scanHeadTremors.add(facial.headMicroTremor)
-            if (facial.opticalBreathRateBpm > 0f) scanBreathRates.add(facial.opticalBreathRateBpm)
-            output.capturedFaceBitmap?.let { capturedResponseFace = it }
-            output.capturedEyeStripBitmap?.let { capturedEyeStrip = it }
-            output.capturedMouthCropBitmap?.let { mouthBmp ->
-                synchronized(capturedLipCrops) {
-                    if (capturedLipCrops.size < 4) {
+                scanMicroCues.addAll(facial.activeMicroCues)
+                scanHeadTremors.add(facial.headMicroTremor)
+                if (facial.opticalBreathRateBpm > 0f) scanBreathRates.add(facial.opticalBreathRateBpm)
+                output.capturedFaceBitmap?.let { capturedResponseFace = it }
+                output.capturedEyeStripBitmap?.let { capturedEyeStrip = it }
+                output.capturedMouthCropBitmap?.let { mouthBmp ->
+                    if (capturedLipCrops.size < 6) {
                         capturedLipCrops.add(mouthBmp)
                     }
                 }
@@ -1356,39 +1723,61 @@ class VeriSenseViewModel(
                 voice = state.telemetry.voice,
                 opticalWave = facial.opticalBreathWave
             )
-            state.copy(
-                telemetry = state.telemetry.copy(
-                    eye = eye,
-                    facial = facial,
-                    combinedBreathBpm = combinedBreath,
-                    compositeStressIndex = stressIdx,
-                    liveObservations = observations,
-                    probableOutcomeLabel = probable.label,
-                    probableTruthPercent = probable.truthPercent,
-                    probableLiePercent = probable.liePercent,
-                    series = updatedSeries
+            val updatedTelemetry = state.telemetry.copy(
+                eye = eye,
+                facial = facial,
+                combinedBreathBpm = combinedBreath,
+                compositeStressIndex = stressIdx,
+                liveObservations = observations,
+                probableOutcomeLabel = probable.label,
+                probableTruthPercent = probable.truthPercent,
+                probableLiePercent = probable.liePercent,
+                series = updatedSeries
+            )
+            if (state.scanPhase == ScanPhase.SCANNING && eye.faceDetected && probable.liePercent >= 66) {
+                voiceBriefingSpeaker.announceDeceptionSpike(
+                    liePercent = probable.liePercent,
+                    primaryCue = observations.firstOrNull().orEmpty()
                 )
+            }
+            val nowMs = System.currentTimeMillis()
+            val updatedFollowUps = if (nowMs - lastFollowUpRefreshMs >= 1_500L) {
+                lastFollowUpRefreshMs = nowMs
+                FollowUpQuestionGenerator.generateLiveFollowUps(
+                    currentQuestion = state.questionText,
+                    telemetry = updatedTelemetry,
+                    identifiedSubject = state.activeIdentifiedSubject,
+                    dossier = state.activeSubjectDossier
+                )
+            } else {
+                state.liveFollowUps
+            }
+            state.copy(
+                telemetry = updatedTelemetry,
+                liveFollowUps = updatedFollowUps
             )
         }
     }
 
-    private fun onVoiceTelemetry(voice: VoiceBreathTelemetry) {
+    internal fun onVoiceTelemetry(voice: VoiceBreathTelemetry) {
         val phase = _uiState.value.scanPhase
-        if (phase == ScanPhase.CALIBRATING) {
-            if (voice.pitchHz > 60f) calVoicePitches.add(voice.pitchHz)
-            if (voice.acousticBreathRateBpm > 0f) calBreathRates.add(voice.acousticBreathRateBpm)
-        } else if (phase == ScanPhase.SCANNING) {
-            if (voice.pitchHz > 60f) scanVoicePitches.add(voice.pitchHz)
-            if (abs(voice.pitchDeltaPercent) > abs(scanPeakPitchDelta)) {
-                scanPeakPitchDelta = voice.pitchDeltaPercent
-            }
-            if (voice.vocalJitterPercent > 0f) scanVocalJitters.add(voice.vocalJitterPercent)
-            if (voice.spectralTension > scanPeakSpectralTension) {
-                scanPeakSpectralTension = voice.spectralTension
-            }
-            if (voice.acousticBreathRateBpm > 0f) scanBreathRates.add(voice.acousticBreathRateBpm)
-            if (voice.breathIrregularity > scanPeakBreathIrreg) {
-                scanPeakBreathIrreg = voice.breathIrregularity
+        synchronized(accumulatorLock) {
+            if (phase == ScanPhase.CALIBRATING) {
+                if (voice.pitchHz > 60f) calVoicePitches.add(voice.pitchHz)
+                if (voice.acousticBreathRateBpm > 0f) calBreathRates.add(voice.acousticBreathRateBpm)
+            } else if (phase == ScanPhase.SCANNING) {
+                if (voice.pitchHz > 60f) scanVoicePitches.add(voice.pitchHz)
+                if (abs(voice.pitchDeltaPercent) > abs(scanPeakPitchDelta)) {
+                    scanPeakPitchDelta = voice.pitchDeltaPercent
+                }
+                if (voice.vocalJitterPercent > 0f) scanVocalJitters.add(voice.vocalJitterPercent)
+                if (voice.spectralTension > scanPeakSpectralTension) {
+                    scanPeakSpectralTension = voice.spectralTension
+                }
+                if (voice.acousticBreathRateBpm > 0f) scanBreathRates.add(voice.acousticBreathRateBpm)
+                if (voice.breathIrregularity > scanPeakBreathIrreg) {
+                    scanPeakBreathIrreg = voice.breathIrregularity
+                }
             }
         }
 
@@ -1505,9 +1894,11 @@ class VeriSenseViewModel(
         super.onCleared()
         phaseJob?.cancel()
         analysisJob?.cancel()
+        lookupJob?.cancel()
         voiceAnalyzer.stop()
         facialAnalyzer.close()
         soundPlayer.release()
+        voiceBriefingSpeaker.release()
         capturedBaselineFace = null
         capturedResponseFace = null
         capturedEyeStrip = null

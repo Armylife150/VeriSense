@@ -11,6 +11,8 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
+import androidx.core.graphics.get
+import androidx.core.graphics.scale
 import com.example.model.VideoFrameTelemetry
 import com.example.model.VideoImportMetadata
 import com.example.model.VideoScanPayload
@@ -298,6 +300,11 @@ class VideoFileAnalyzer {
                     }
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            sampledFrames.forEach { if (!it.isRecycled) it.recycle() }
+            eyeCropCandidates.forEach { if (!it.second.isRecycled) it.second.recycle() }
+            mouthCropCandidates.forEach { if (!it.second.isRecycled) it.second.recycle() }
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error extracting video keyframes", e)
         } finally {
@@ -311,9 +318,9 @@ class VideoFileAnalyzer {
             }
         }
 
-        // Select top 2 binocular eye crops and top 4 macro mouth crops, recycling unneeded temporary bitmaps
+        // Select top 2 binocular eye crops and top 6 macro mouth crops, recycling unneeded temporary bitmaps
         val selectedEyeCrops = selectTopCrops(eyeCropCandidates, maxCount = 2)
-        val selectedMouthCrops = selectTopCrops(mouthCropCandidates, maxCount = 4)
+        val selectedMouthCrops = selectTopCrops(mouthCropCandidates, maxCount = 6)
 
         // Read full raw video bytes if within 16 MB inline cap so Gemini watches motion & hears voice directly
         var inlineVideoBytes: ByteArray? = null
@@ -803,7 +810,7 @@ class VideoFileAnalyzer {
         var maxL = 0
         for (y in top until bottom) {
             for (x in left until right) {
-                val c = bitmap.getPixel(x, y)
+                val c = bitmap[x, y]
                 val luma = (0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)).toInt()
                 xs[count] = x
                 ys[count] = y
@@ -929,7 +936,7 @@ class VideoFileAnalyzer {
         val scale = maxSide.toFloat() / longest.toFloat()
         val outW = (source.width * scale).toInt().coerceAtLeast(16)
         val outH = (source.height * scale).toInt().coerceAtLeast(16)
-        return Bitmap.createScaledBitmap(source, outW, outH, true)
+        return source.scale(outW, outH)
     }
 
     private fun sanitizeDisplayName(raw: String?): String {
