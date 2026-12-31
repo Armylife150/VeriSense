@@ -41,7 +41,9 @@ object ForensicPdfExporter {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         pruneOldExports(exportDir)
         val safeId = report.id.replace(Regex("[^a-zA-Z0-9_-]"), "").take(16).ifBlank { "case" }
-        val outFile = File(exportDir, "verisense_dossier_${safeId}.pdf")
+        val baseCanonical = exportDir.canonicalFile
+        val outFile = File(baseCanonical, "verisense_dossier_${safeId}.pdf").canonicalFile
+        require(outFile.parentFile == baseCanonical) { "Export path must stay inside cache/exports." }
 
         return try {
             generateStyledAndroidPdf(context, outFile, safeId, report, identifiedSubject, subjectDossier)
@@ -302,6 +304,61 @@ object ForensicPdfExporter {
                 }
             }
 
+            // ===== QUESTION-SYNCED TIMELINE BOOKMARKS =====
+            if (report.questionBookmarks.isNotEmpty()) {
+                y += 4f
+                ensureSpace(64f)
+                canvas.drawText("QUESTION-SYNCED TIMELINE BOOKMARKS", MARGIN_X, y + 10f, sectionHeaderPaint)
+                y += 22f
+                report.questionBookmarks.take(8).forEachIndexed { idx, bm ->
+                    ensureSpace(28f)
+                    val tag = if (bm.isAutoPause) "AUTO-PAUSE" else "PINNED"
+                    val line = "${idx + 1}. [${bm.timestampLabel}] ($tag • Stress ${bm.stressAtMark}/100): ${bm.questionText}"
+                    y = drawWrappedText(canvas, line, MARGIN_X + 8f, y, CONTENT_WIDTH - 8f, bodyPaint, 13f, maxLines = 2)
+                    y += 4f
+                }
+            }
+
+            // ===== HARDWARE BLE CARDIOVASCULAR TELEMETRY (IF CAPTURED) =====
+            report.bleReading?.takeIf { it.hasAnyMeasurement }?.let { ble ->
+                y += 4f
+                ensureSpace(46f)
+                canvas.drawText("HARDWARE BLUETOOTH BIOMETRIC SENSOR TELEMETRY", MARGIN_X, y + 10f, sectionHeaderPaint)
+                y += 22f
+                val line = "${ble.deviceName.ifBlank { ble.sensorKind.label }} (${ble.sensorKind.label}): ${ble.formatCompactHudSummary()}"
+                y = drawWrappedText(canvas, line, MARGIN_X + 8f, y, CONTENT_WIDTH - 8f, bodyBoldPaint, 13f, maxLines = 2)
+                y += 4f
+            }
+
+            // ===== CQT PLAYBOOK & LATENCY CHRONOMETER SUMMARY =====
+            report.playbookSummary?.let { pb ->
+                y += 4f
+                ensureSpace(48f)
+                canvas.drawText("CONTROL-VS.-CRITICAL PLAYBOOK (CQT) DELTA", MARGIN_X, y + 10f, sectionHeaderPaint)
+                y += 22f
+                val line = "${pb.playbookTitle}: Control ${pb.controlAvgStress}/100 vs. Critical ${pb.criticalAvgStress}/100 (Delta ${if (pb.stressDelta >= 0) "+" else ""}${pb.stressDelta} pts) — ${pb.cqtVerdictLabel}"
+                y = drawWrappedText(canvas, line, MARGIN_X + 8f, y, CONTENT_WIDTH - 8f, bodyPaint, 13f, maxLines = 2)
+                y += 4f
+            }
+            if (report.latencyEvents.isNotEmpty()) {
+                val avgLat = report.latencyEvents.map { it.latencyMs }.average().toLong()
+                ensureSpace(34f)
+                val line = "Response Latency Chronometer: ${report.latencyEvents.size} event(s), Avg ${ResponseLatencyChronometer.formatSeconds(avgLat)}."
+                y = drawWrappedText(canvas, line, MARGIN_X + 8f, y, CONTENT_WIDTH - 8f, bodyPaint, 13f, maxLines = 2)
+                y += 4f
+            }
+            if (report.claimClashes.isNotEmpty()) {
+                y += 4f
+                ensureSpace(48f)
+                canvas.drawText("CLAIM RADAR CONTRADICTIONS (${report.claimClashes.size})", MARGIN_X, y + 10f, Paint(sectionHeaderPaint).apply { color = Color.rgb(190, 24, 52) })
+                y += 22f
+                report.claimClashes.take(4).forEachIndexed { idx, clash ->
+                    ensureSpace(26f)
+                    y = drawWrappedText(canvas, "${idx + 1}. [${clash.category.label}] ${clash.explanation}", MARGIN_X + 8f, y, CONTENT_WIDTH - 8f, bodyPaint, 13f, maxLines = 2)
+                    y += 4f
+                }
+            }
+
             // ===== RECOMMENDED FOLLOW-UP QUESTIONS =====
             if (report.followUpQuestions.isNotEmpty()) {
                 y += 4f
@@ -396,6 +453,23 @@ object ForensicPdfExporter {
         lines += "VOICE & BREATH (${report.breathingAndVoice.score}/100 ${report.breathingAndVoice.status}): ${report.breathingAndVoice.detail}"
         report.detailedLog.take(6).forEachIndexed { idx, e ->
             lines += "LOG #${idx + 1} [${e.timestampLabel}]: Q=${e.questionAsked} | A=${e.responseGiven} | Note=${e.aiObservation}"
+        }
+        report.questionBookmarks.take(6).forEachIndexed { idx, bm ->
+            val tag = if (bm.isAutoPause) "AUTO" else "PIN"
+            lines += "BOOKMARK #${idx + 1} [${bm.timestampLabel}] ($tag Stress ${bm.stressAtMark}): ${bm.questionText}"
+        }
+        report.bleReading?.takeIf { it.hasAnyMeasurement }?.let { ble ->
+            lines += "BLE SENSOR (${ble.sensorKind.label}): ${ble.formatCompactHudSummary()}"
+        }
+        report.playbookSummary?.let { pb ->
+            lines += "CQT PLAYBOOK (${pb.playbookTitle}): Control ${pb.controlAvgStress} vs Critical ${pb.criticalAvgStress} (Delta ${pb.stressDelta})"
+        }
+        if (report.latencyEvents.isNotEmpty()) {
+            val avgLat = report.latencyEvents.map { it.latencyMs }.average().toLong()
+            lines += "RESPONSE LATENCY: ${report.latencyEvents.size} events | Avg ${ResponseLatencyChronometer.formatSeconds(avgLat)}"
+        }
+        report.claimClashes.take(3).forEachIndexed { idx, clash ->
+            lines += "CLAIM CLASH #${idx + 1} [${clash.category.label}]: ${clash.explanation}"
         }
         report.followUpQuestions.take(3).forEachIndexed { idx, q ->
             lines += "FOLLOW-UP #${idx + 1}: $q"

@@ -100,6 +100,8 @@ class AppPreferences(context: Context) {
     }
 
     fun getLocalAiConfig(): LocalAiConfig {
+        val rawUri = prefs.getString(KEY_LOCAL_AI_FILE_URI, "").orEmpty().trim()
+        val safeUri = if (rawUri.startsWith("content://", ignoreCase = true)) rawUri.take(400) else ""
         return LocalAiConfig(
             enabled = prefs.getBoolean(KEY_LOCAL_AI_ENABLED, false),
             mode = LocalAiMode.fromId(prefs.getString(KEY_LOCAL_AI_MODE, null)),
@@ -107,18 +109,20 @@ class AppPreferences(context: Context) {
                 ?: "http://127.0.0.1:11434/v1/chat/completions",
             modelName = prefs.getString(KEY_LOCAL_AI_MODEL_NAME, "gemma3:4b") ?: "gemma3:4b",
             localModelFileName = prefs.getString(KEY_LOCAL_AI_FILE_NAME, "").orEmpty(),
-            localModelUri = prefs.getString(KEY_LOCAL_AI_FILE_URI, "").orEmpty()
+            localModelUri = safeUri
         )
     }
 
     fun setLocalAiConfig(config: LocalAiConfig) {
+        val rawUri = config.localModelUri.trim()
+        val safeUri = if (rawUri.startsWith("content://", ignoreCase = true)) rawUri.take(400) else ""
         prefs.edit {
             putBoolean(KEY_LOCAL_AI_ENABLED, config.enabled)
             putString(KEY_LOCAL_AI_MODE, config.mode.id)
             putString(KEY_LOCAL_AI_ENDPOINT, config.endpointUrl.trim().take(300))
             putString(KEY_LOCAL_AI_MODEL_NAME, config.modelName.trim().take(80))
             putString(KEY_LOCAL_AI_FILE_NAME, config.localModelFileName.trim().take(180))
-            putString(KEY_LOCAL_AI_FILE_URI, config.localModelUri.trim().take(400))
+            putString(KEY_LOCAL_AI_FILE_URI, safeUri)
         }
     }
 
@@ -198,7 +202,8 @@ class AppPreferences(context: Context) {
                             primaryHandle = obj.optString("primaryHandle").trim().take(80),
                             notes = obj.optString("notes").trim().take(1000),
                             sourceLabel = obj.optString("sourceLabel", "Photo Import").trim().ifBlank { "Photo Import" }.take(40),
-                            snapshotFileName = obj.optString("snapshotFileName").trim().take(80),
+                            snapshotFileName = obj.optString("snapshotFileName").trim().take(80)
+                                .takeIf { EvidenceMediaStore.SAFE_FILE_NAME_REGEX.matches(it) } ?: "",
                             faceEmbedding = embedding,
                             embeddingVersion = obj.optInt("embeddingVersion", FACE_EMBEDDING_VERSION).coerceIn(1, 10),
                             sampleCount = obj.optInt("sampleCount", 1).coerceIn(1, 20),
@@ -230,7 +235,11 @@ class AppPreferences(context: Context) {
                     put("primaryHandle", profile.primaryHandle.take(80))
                     put("notes", profile.notes.take(1000))
                     put("sourceLabel", profile.sourceLabel.take(40))
-                    put("snapshotFileName", profile.snapshotFileName.take(80))
+                    put(
+                        "snapshotFileName",
+                        profile.snapshotFileName.trim().take(80)
+                            .takeIf { EvidenceMediaStore.SAFE_FILE_NAME_REGEX.matches(it) } ?: ""
+                    )
                     put("faceEmbedding", vecArr)
                     put("embeddingVersion", profile.embeddingVersion.coerceIn(1, 10))
                     put("sampleCount", profile.sampleCount.coerceIn(1, 20))

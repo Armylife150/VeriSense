@@ -653,3 +653,129 @@ test("Face profiles enforce auth, owner isolation, bounded list, 128-dim embeddi
   // Owner delete succeeds
   await assertSucceeds(ref.delete());
 });
+
+function validSubjectBaselinePayload(uid, overrides = {}) {
+  const now = new Date(Date.now() - 1000);
+  const vp = Array.from({ length: 16 }, (_, i) => Number((Math.cos(i + 1) * 0.25).toFixed(5)));
+  return {
+    userId: uid,
+    subjectKey: "elena vance",
+    subjectName: "Elena Vance",
+    restingPupilRatio: 0.34,
+    restingBlinkRatePerMin: 14.5,
+    restingBrowTension: 0.22,
+    restingLipCompression: 0.24,
+    restingVoicePitchHz: 188.0,
+    restingBreathRateBpm: 13.5,
+    voiceprintVector: vp,
+    sampleSeconds: 10,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+test("Subject baselines enforce auth, owner isolation, bounded list, voiceprint validation, and immutable fields", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  const aliceCol = aliceDb.collection("users").doc(ALICE_UID).collection("subjectBaselines");
+  const ref = aliceCol.doc("bl_elena_vance");
+
+  // Owner create (with 16-dim voiceprint & empty voiceprint), get, bounded list, valid update succeed
+  await assertSucceeds(ref.set(validSubjectBaselinePayload(ALICE_UID)));
+  await assertSucceeds(
+    aliceCol.doc("bl_silent_subject").set(
+      validSubjectBaselinePayload(ALICE_UID, {
+        subjectKey: "silent subject",
+        subjectName: "Silent Subject",
+        voiceprintVector: [],
+      })
+    )
+  );
+  await assertSucceeds(ref.get());
+  await assertSucceeds(aliceCol.orderBy("updatedAt", "desc").limit(50).get());
+  await assertSucceeds(
+    ref.update({
+      subjectName: "Elena Vance (Updated)",
+      restingPupilRatio: 0.36,
+      restingBlinkRatePerMin: 15.0,
+      restingBrowTension: 0.2,
+      restingLipCompression: 0.21,
+      restingVoicePitchHz: 190.0,
+      restingBreathRateBpm: 14.0,
+      voiceprintVector: Array.from({ length: 16 }, () => 0.125),
+      sampleSeconds: 10,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Unauthenticated and cross-user isolation
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("subjectBaselines").limit(50).get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("subjectBaselines").doc("bl_elena_vance").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("subjectBaselines").doc("bl_elena_vance").delete()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("subjectBaselines")
+      .doc("bl_elena_vance")
+      .update({ subjectName: "Hijacked", updatedAt: new Date(Date.now() - 200) })
+  );
+
+  // Unbounded or oversized list rejected
+  await assertFails(aliceCol.orderBy("updatedAt", "desc").get());
+  await assertFails(aliceCol.orderBy("updatedAt", "desc").limit(100).get());
+
+  // Malformed voiceprint length, out-of-range vector values, out-of-bounds pitch, shadow field, future timestamp rejected
+  await assertFails(
+    aliceCol.doc("bl_bad_vp_len").set(validSubjectBaselinePayload(ALICE_UID, { voiceprintVector: [0.1, 0.2, 0.3] }))
+  );
+  await assertFails(
+    aliceCol.doc("bl_bad_vp_range").set(
+      validSubjectBaselinePayload(ALICE_UID, { voiceprintVector: Array.from({ length: 16 }, () => 3.5) })
+    )
+  );
+  await assertFails(
+    aliceCol.doc("bl_bad_pitch").set(validSubjectBaselinePayload(ALICE_UID, { restingVoicePitchHz: 999.0 }))
+  );
+  await assertFails(
+    aliceCol.doc("bl_shadow").set(validSubjectBaselinePayload(ALICE_UID, { adminRole: true }))
+  );
+  await assertFails(
+    aliceCol.doc("bl_future").set(
+      validSubjectBaselinePayload(ALICE_UID, { updatedAt: new Date(Date.now() + 60000) })
+    )
+  );
+
+  // Cannot tamper immutable userId, subjectKey, or createdAt on update
+  await assertFails(
+    ref.update({
+      userId: BOB_UID,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(
+    ref.update({
+      subjectKey: "tampered",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(
+    ref.update({
+      createdAt: new Date(Date.now() - 50000),
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(ref.delete());
+});
+

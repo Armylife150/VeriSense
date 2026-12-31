@@ -234,17 +234,34 @@ class PersonLookupRepository {
         }
 
         /**
-         * Strictly validates that external profile URLs use HTTPS with a non-empty host.
-         * Rejects javascript:, file:, content:, intent:, and insecure http:// links.
+         * Strictly validates that external profile URLs use HTTPS with a public domain host.
+         * Rejects javascript:, file:, content:, intent:, http://, embedded userInfo credentials,
+         * IP literals, loopback, and private/internal metadata hosts.
          */
         fun sanitizeHttpsUrl(rawUrl: String?): String? {
             val trimmed = rawUrl?.trim().orEmpty()
             if (trimmed.isBlank() || trimmed.length > 500) return null
+            if (trimmed.any { it.isISOControl() }) return null
             return try {
                 val uri = URI(trimmed)
+                if (uri.userInfo != null) return null
                 val scheme = uri.scheme?.lowercase()
-                val host = uri.host?.lowercase()
-                if (scheme == "https" && !host.isNullOrBlank() && host.contains('.')) {
+                val host = uri.host?.lowercase()?.trimEnd('.') ?: return null
+                if (scheme != "https" || host.startsWith("[") || host.contains(':')) return null
+                val labels = host.split('.')
+                if (labels.size < 2) return null
+                val validLabelRegex = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+                val validTldRegex = Regex("^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$")
+                val hasValidLabels = labels.all { label ->
+                    validLabelRegex.matches(label) && !label.startsWith("0x")
+                }
+                val hasValidPublicTld = validTldRegex.matches(labels.last())
+                val isInternalHost = host == "localhost" ||
+                    host.endsWith(".local") ||
+                    host.endsWith(".internal") ||
+                    host.endsWith(".localhost") ||
+                    host.endsWith(".arpa")
+                if (hasValidLabels && hasValidPublicTld && !isInternalHost) {
                     uri.toASCIIString()
                 } else {
                     null

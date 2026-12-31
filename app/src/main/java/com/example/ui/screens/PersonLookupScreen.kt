@@ -170,7 +170,9 @@ fun PersonLookupScreen(
         val safeUrl = PersonLookupRepository.sanitizeHttpsUrl(rawUrl)
         if (safeUrl != null) {
             try {
-                val intent = Intent(Intent.ACTION_VIEW, safeUrl.toUri())
+                val intent = Intent(Intent.ACTION_VIEW, safeUrl.toUri()).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                }
                 context.startActivity(intent)
             } catch (_: Exception) {
             }

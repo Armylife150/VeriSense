@@ -381,6 +381,82 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SubjectBaseline": {
+      "title": "SubjectBaseline",
+      "description": "A calibrated 10-second resting ocular, facial, breath, and 16-dim acoustic voiceprint baseline profile stored privately per subject for a signed-in user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase Auth UID of the owner."
+        },
+        "subjectKey": {
+          "type": "string",
+          "description": "Normalized subject identifier key (1 to 80 chars)."
+        },
+        "subjectName": {
+          "type": "string",
+          "description": "Display name or alias of the calibrated subject (1 to 100 chars)."
+        },
+        "restingPupilRatio": {
+          "type": "number",
+          "description": "Resting pupil-to-iris ratio (0.05 to 0.95)."
+        },
+        "restingBlinkRatePerMin": {
+          "type": "number",
+          "description": "Resting blink rate per minute (1.0 to 60.0)."
+        },
+        "restingBrowTension": {
+          "type": "number",
+          "description": "Resting brow tension index (0.0 to 1.0)."
+        },
+        "restingLipCompression": {
+          "type": "number",
+          "description": "Resting lip compression index (0.0 to 1.0)."
+        },
+        "restingVoicePitchHz": {
+          "type": "number",
+          "description": "Resting vocal fundamental pitch in Hz (50.0 to 450.0)."
+        },
+        "restingBreathRateBpm": {
+          "type": "number",
+          "description": "Resting respiratory cadence in breaths per minute (4.0 to 45.0)."
+        },
+        "voiceprintVector": {
+          "type": "array",
+          "description": "Optional 16-dimensional L2-normalized formant and pitch acoustic voiceprint vector (empty or 16 floats in -1.0..1.0)."
+        },
+        "sampleSeconds": {
+          "type": "integer",
+          "description": "Duration of the resting baseline capture in seconds (5 to 30)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the subject baseline was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the subject baseline was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "subjectKey",
+        "subjectName",
+        "restingPupilRatio",
+        "restingBlinkRatePerMin",
+        "restingBrowTension",
+        "restingLipCompression",
+        "restingVoicePitchHz",
+        "restingBreathRateBpm",
+        "voiceprintVector",
+        "sampleSeconds",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -407,6 +483,12 @@
         "$ref": "#/entities/FaceProfile"
       },
       "description": "Per-user private enrolled facial recognition templates for database search."
+    },
+    "/users/{userId}/subjectBaselines/{baselineId}": {
+      "schema": {
+        "$ref": "#/entities/SubjectBaseline"
+      },
+      "description": "Per-user private calibrated resting subject baseline and voiceprint profiles."
     }
   }
 }

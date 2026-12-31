@@ -13,6 +13,7 @@ import com.example.model.FaceTraceContours
 import com.example.model.FacialMicroTelemetry
 import com.example.model.NormalizedPoint
 import com.example.model.NormalizedRect
+import com.example.model.TrackedFaceSnapshot
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceContour
@@ -82,6 +83,16 @@ class FacialOcularAnalyzer(
     @Volatile
     private var lastFaceEmbeddingAtMs = 0L
 
+    // Multi-person Target Lock-On state
+    private val targetLockSync = Any()
+    @Volatile
+    private var lockedTrackingId: Int? = null
+    private var lockedAnchorX: Float = -1f
+    private var lockedAnchorY: Float = -1f
+    private var lastActiveTrackingId: Int? = null
+    private var latestVisibleFaces: List<TrackedFaceSnapshot> = emptyList()
+    private val faceLipApertureHistory = HashMap<Int, Float>()
+
     // Rolling blink, saccade, head tremor, lip articulation, and optical breathing state
     private val counterLock = Any()
     private var wasBlinking = false
@@ -127,6 +138,99 @@ class FacialOcularAnalyzer(
      */
     fun requestImmediateFaceMatch() {
         lastFaceEmbeddingAtMs = 0L
+    }
+
+    fun isTargetLocked(): Boolean = lockedTrackingId != null
+
+    fun getLockedTrackingId(): Int? = lockedTrackingId
+
+    fun lockTargetByTrackingId(trackingId: Int): Boolean {
+        synchronized(targetLockSync) {
+            val match = latestVisibleFaces.firstOrNull { it.trackingId == trackingId }
+            lockedTrackingId = trackingId
+            if (match != null) {
+                lockedAnchorX = match.bounds.centerX
+                lockedAnchorY = match.bounds.centerY
+            }
+            if (lastActiveTrackingId != trackingId) {
+                resetMotionTrackers()
+                lastActiveTrackingId = trackingId
+                requestImmediateFaceMatch()
+            }
+            return true
+        }
+    }
+
+    fun lockCurrentPrimaryTarget(): Int? {
+        synchronized(targetLockSync) {
+            val target = latestVisibleFaces.firstOrNull { it.isPrimary }
+                ?: latestVisibleFaces.firstOrNull()
+                ?: return null
+            lockedTrackingId = target.trackingId
+            lockedAnchorX = target.bounds.centerX
+            lockedAnchorY = target.bounds.centerY
+            lastActiveTrackingId = target.trackingId
+            return target.trackingId
+        }
+    }
+
+    fun lockTargetAtNormalizedPoint(normX: Float, normY: Float): Int? {
+        synchronized(targetLockSync) {
+            val hit = latestVisibleFaces.firstOrNull { it.bounds.contains(normX, normY, pad = 0.05f) }
+                ?: return null
+            lockedTrackingId = hit.trackingId
+            lockedAnchorX = hit.bounds.centerX
+            lockedAnchorY = hit.bounds.centerY
+            if (lastActiveTrackingId != hit.trackingId) {
+                resetMotionTrackers()
+                lastActiveTrackingId = hit.trackingId
+                requestImmediateFaceMatch()
+            }
+            return hit.trackingId
+        }
+    }
+
+    fun cycleLockedTarget(): Int? {
+        synchronized(targetLockSync) {
+            if (latestVisibleFaces.isEmpty()) return null
+            val sorted = latestVisibleFaces.sortedBy { it.bounds.centerX }
+            val currentId = lockedTrackingId ?: lastActiveTrackingId
+            val idx = sorted.indexOfFirst { it.trackingId == currentId }
+            val next = sorted[(idx + 1) % sorted.size]
+            lockedTrackingId = next.trackingId
+            lockedAnchorX = next.bounds.centerX
+            lockedAnchorY = next.bounds.centerY
+            if (lastActiveTrackingId != next.trackingId) {
+                resetMotionTrackers()
+                lastActiveTrackingId = next.trackingId
+                requestImmediateFaceMatch()
+            }
+            return next.trackingId
+        }
+    }
+
+    fun unlockTarget() {
+        synchronized(targetLockSync) {
+            lockedTrackingId = null
+            lockedAnchorX = -1f
+            lockedAnchorY = -1f
+        }
+    }
+
+    private fun resetMotionTrackers() {
+        synchronized(counterLock) {
+            prevFrameTimeMs = 0L
+            prevGazeX = 0f
+            prevGazeY = 0f
+            prevHeadYaw = 0f
+            prevHeadPitch = 0f
+            smoothedHeadTremor = 0f
+            prevLipAperture = 0f
+            prevLipWidthRatio = 0f
+            smoothedLipVelocity = 0f
+            verticalMotionHistory.clear()
+            breathPeakTimes.clear()
+        }
     }
 
     fun resetWindowCounters() {
@@ -187,17 +291,35 @@ class FacialOcularAnalyzer(
             val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
             getOrCreateDetector().process(inputImage)
                 .addOnSuccessListener { faces ->
-                    val primaryFace = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
-                    if (primaryFace == null) {
+                    val fw = uprightW.toFloat().coerceAtLeast(1f)
+                    val fh = uprightH.toFloat().coerceAtLeast(1f)
+                    val selection = resolveMultiFaceTarget(faces, fw, fh)
+                    val targetFace = selection.targetFace
+                    if (targetFace == null) {
                         onFrameAnalyzed(
                             VisionFrameOutput(
-                                eyeTelemetry = EyeTelemetry(faceDetected = false),
+                                eyeTelemetry = EyeTelemetry(
+                                    faceDetected = false,
+                                    frameWidth = uprightW,
+                                    frameHeight = uprightH,
+                                    activeTrackingId = selection.lockedId,
+                                    isTargetLocked = selection.isLocked,
+                                    isTargetOccluded = selection.isLocked,
+                                    detectedFaces = selection.snapshots,
+                                    bystanderSpeakingDetected = selection.bystanderSpeaking,
+                                    lockedTargetSpeakingLikely = false
+                                ),
                                 facialTelemetry = FacialMicroTelemetry()
                             )
                         )
                     } else {
                         val output = extractBiometrics(
-                            face = primaryFace,
+                            face = targetFace,
+                            activeTrackingId = selection.activeTrackingId,
+                            isTargetLocked = selection.isLocked,
+                            detectedFaces = selection.snapshots,
+                            bystanderSpeakingDetected = selection.bystanderSpeaking,
+                            lockedTargetSpeakingLikely = selection.targetSpeaking,
                             uprightW = uprightW,
                             uprightH = uprightH,
                             rawW = rawW,
@@ -243,8 +365,139 @@ class FacialOcularAnalyzer(
         }
     }
 
+    private data class MultiFaceSelection(
+        val targetFace: Face?,
+        val activeTrackingId: Int?,
+        val lockedId: Int?,
+        val isLocked: Boolean,
+        val snapshots: List<TrackedFaceSnapshot>,
+        val targetSpeaking: Boolean,
+        val bystanderSpeaking: Boolean
+    )
+
+    private fun resolveMultiFaceTarget(
+        faces: List<Face>,
+        fw: Float,
+        fh: Float
+    ): MultiFaceSelection {
+        synchronized(targetLockSync) {
+            if (faces.isEmpty()) {
+                latestVisibleFaces = emptyList()
+                val lid = lockedTrackingId
+                return MultiFaceSelection(
+                    targetFace = null,
+                    activeTrackingId = lid,
+                    lockedId = lid,
+                    isLocked = lid != null,
+                    snapshots = emptyList(),
+                    targetSpeaking = false,
+                    bystanderSpeaking = false
+                )
+            }
+
+            // Build per-face normalized bounds + lightweight speaking detection for EVERY face in frame
+            val rawCandidates = faces.mapIndexed { idx, face ->
+                val id = face.trackingId ?: (1000 + idx)
+                val box = normalizeRect(face.boundingBox, fw, fh)
+                val lipAp = computeQuickLipAperture(face)
+                val prevAp = faceLipApertureHistory[id] ?: lipAp
+                faceLipApertureHistory[id] = lipAp
+                val speaking = lipAp >= 0.068f || abs(lipAp - prevAp) >= 0.030f
+                TrackedFaceSnapshot(
+                    trackingId = id,
+                    bounds = box,
+                    isLockedTarget = false,
+                    isPrimary = false,
+                    isSpeakingLikely = speaking,
+                    lipAperture = lipAp,
+                    smileProbability = face.smilingProbability ?: 0f,
+                    headYawDeg = face.headEulerAngleY
+                )
+            }
+            // Prune stale IDs from lip history
+            val activeIds = rawCandidates.map { it.trackingId }.toSet()
+            faceLipApertureHistory.keys.retainAll(activeIds)
+
+            val selectedIdx = selectTargetFaceIndex(
+                candidates = rawCandidates,
+                lockedId = lockedTrackingId,
+                anchorX = lockedAnchorX,
+                anchorY = lockedAnchorY
+            )
+
+            val isLocked = lockedTrackingId != null
+            val selectedFace = if (selectedIdx in faces.indices) faces[selectedIdx] else null
+            val selectedId = if (selectedIdx in rawCandidates.indices) rawCandidates[selectedIdx].trackingId else null
+
+            if (isLocked && selectedId != null && selectedIdx in rawCandidates.indices) {
+                // Keep spatial anchor fresh and adopt new trackingId if re-acquired spatially
+                lockedTrackingId = selectedId
+                lockedAnchorX = rawCandidates[selectedIdx].bounds.centerX
+                lockedAnchorY = rawCandidates[selectedIdx].bounds.centerY
+            }
+
+            if (selectedId != null && lastActiveTrackingId != null && lastActiveTrackingId != selectedId) {
+                resetMotionTrackers()
+                requestImmediateFaceMatch()
+            }
+            if (selectedId != null) {
+                lastActiveTrackingId = selectedId
+            }
+
+            val finalSnapshots = rawCandidates.mapIndexed { idx, snap ->
+                val isSelected = idx == selectedIdx
+                snap.copy(
+                    isLockedTarget = isLocked && isSelected,
+                    isPrimary = isSelected
+                )
+            }
+            latestVisibleFaces = finalSnapshots
+
+            val targetSpeaking = if (selectedIdx in finalSnapshots.indices) {
+                finalSnapshots[selectedIdx].isSpeakingLikely
+            } else {
+                false
+            }
+            val bystanderSpeaking = finalSnapshots.indices.any { idx ->
+                idx != selectedIdx && finalSnapshots[idx].isSpeakingLikely
+            }
+
+            return MultiFaceSelection(
+                targetFace = selectedFace,
+                activeTrackingId = selectedId ?: lockedTrackingId,
+                lockedId = lockedTrackingId,
+                isLocked = isLocked,
+                snapshots = finalSnapshots,
+                targetSpeaking = targetSpeaking,
+                bystanderSpeaking = bystanderSpeaking
+            )
+        }
+    }
+
+    private fun computeQuickLipAperture(face: Face): Float {
+        val upperOuter = face.getContour(FaceContour.UPPER_LIP_TOP)?.points.orEmpty()
+        val lowerOuter = face.getContour(FaceContour.LOWER_LIP_BOTTOM)?.points.orEmpty()
+        val upperInner = face.getContour(FaceContour.UPPER_LIP_BOTTOM)?.points.orEmpty()
+        val lowerInner = face.getContour(FaceContour.LOWER_LIP_TOP)?.points.orEmpty()
+        if (upperOuter.isEmpty() || lowerOuter.isEmpty()) return 0f
+        val leftX = min(upperOuter.minOf { it.x }, lowerOuter.minOf { it.x })
+        val rightX = max(upperOuter.maxOf { it.x }, lowerOuter.maxOf { it.x })
+        val width = (rightX - leftX).coerceAtLeast(1f)
+        val innerGap = if (upperInner.isNotEmpty() && lowerInner.isNotEmpty()) {
+            (lowerInner[lowerInner.size / 2].y - upperInner[upperInner.size / 2].y).coerceAtLeast(0f)
+        } else {
+            0f
+        }
+        return (innerGap / width).coerceIn(0f, 0.85f)
+    }
+
     private fun extractBiometrics(
         face: Face,
+        activeTrackingId: Int?,
+        isTargetLocked: Boolean,
+        detectedFaces: List<TrackedFaceSnapshot>,
+        bystanderSpeakingDetected: Boolean,
+        lockedTargetSpeakingLikely: Boolean,
         uprightW: Int,
         uprightH: Int,
         rawW: Int,
@@ -521,7 +774,13 @@ class FacialOcularAnalyzer(
             blinkRatePerMin = blinkRatePerMin,
             totalBlinksInWindow = totalBlinks,
             saccadeVelocity = saccadeVelocity,
-            rapidSaccadeCount = currentSaccades
+            rapidSaccadeCount = currentSaccades,
+            activeTrackingId = activeTrackingId,
+            isTargetLocked = isTargetLocked,
+            isTargetOccluded = false,
+            detectedFaces = detectedFaces,
+            bystanderSpeakingDetected = bystanderSpeakingDetected,
+            lockedTargetSpeakingLikely = lockedTargetSpeakingLikely
         )
 
         val facialTelemetry = FacialMicroTelemetry(
@@ -911,5 +1170,47 @@ class FacialOcularAnalyzer(
         val bytes = ByteArray(dup.remaining())
         dup.get(bytes)
         return bytes
+    }
+
+    companion object {
+        /**
+         * Pure target-lock selection logic (unit-testable without camera):
+         * - When lockedId != null: matches exact trackingId first; if briefly dropped, re-acquires
+         *   the nearest face within 0.16 normalized distance of the last anchor; otherwise returns -1
+         *   so bystanders NEVER contaminate biometrics.
+         * - When unlocked: selects the largest face in frame.
+         */
+        internal fun selectTargetFaceIndex(
+            candidates: List<TrackedFaceSnapshot>,
+            lockedId: Int?,
+            anchorX: Float,
+            anchorY: Float
+        ): Int {
+            if (candidates.isEmpty()) return -1
+            if (lockedId != null) {
+                val exactIdx = candidates.indexOfFirst { it.trackingId == lockedId }
+                if (exactIdx >= 0) return exactIdx
+                if (anchorX >= 0f && anchorY >= 0f) {
+                    var bestIdx = -1
+                    var bestDist = 0.16f
+                    candidates.forEachIndexed { idx, snap ->
+                        val dist = hypot(
+                            (snap.bounds.centerX - anchorX).toDouble(),
+                            (snap.bounds.centerY - anchorY).toDouble()
+                        ).toFloat()
+                        if (dist <= bestDist) {
+                            bestDist = dist
+                            bestIdx = idx
+                        }
+                    }
+                    return bestIdx
+                }
+                return -1
+            }
+            return candidates.indices.maxByOrNull { idx ->
+                val b = candidates[idx].bounds
+                b.width * b.height
+            } ?: 0
+        }
     }
 }

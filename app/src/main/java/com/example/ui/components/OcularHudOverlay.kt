@@ -26,7 +26,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,12 +60,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.model.ActiveIdentifiedSubject
+import com.example.model.AiVisionSpotProbe
+import com.example.model.BiometricHeatmapZones
 import com.example.model.EyeTelemetry
 import com.example.model.FaceTraceContours
 import com.example.model.LiveTelemetryState
 import com.example.model.NormalizedPoint
 import com.example.model.NormalizedRect
+import com.example.model.ProbeAccentKind
 import com.example.model.ScanPhase
+import com.example.model.TrackedFaceSnapshot
 import com.example.ui.theme.AmberCaution
 import com.example.ui.theme.CrimsonAlert
 import com.example.ui.theme.CyberMagenta
@@ -77,7 +85,10 @@ fun OcularHudOverlay(
     scanPhase: ScanPhase,
     showEyeReticle: Boolean,
     modifier: Modifier = Modifier,
-    isFullScreen: Boolean = false
+    isFullScreen: Boolean = false,
+    activeSpotProbe: AiVisionSpotProbe? = null,
+    showBiometricHeatmap: Boolean = false,
+    heatmapZones: BiometricHeatmapZones = BiometricHeatmapZones()
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "hud_anim")
     val isActiveScan = scanPhase == ScanPhase.SCANNING || scanPhase == ScanPhase.CALIBRATING
@@ -151,10 +162,6 @@ fun OcularHudOverlay(
         )
         drawEdgeTelemetryTicks(frameAccent.copy(alpha = 0.42f))
 
-        if (!showEyeReticle || !eyeTelemetry.faceDetected) {
-            return@Canvas
-        }
-
         val projection = computeFillCenterProjection(
             frameWidth = eyeTelemetry.frameWidth,
             frameHeight = eyeTelemetry.frameHeight,
@@ -162,15 +169,53 @@ fun OcularHudOverlay(
             canvasH = h
         )
 
+        // Draw muted/amber dashed boxes on any non-target bystander faces so user sees multi-person filtering live
+        if (showEyeReticle && eyeTelemetry.detectedFaces.isNotEmpty()) {
+            eyeTelemetry.detectedFaces
+                .filter { !it.isPrimary }
+                .forEach { bystander ->
+                    drawBystanderFaceFrame(
+                        face = bystander,
+                        projection = projection
+                    )
+                }
+        }
+
+        // Draw active Touch-to-Inspect crosshair reticle wherever the user tapped
+        if (activeSpotProbe != null) {
+            val probeCenter = projection.mapPoint(activeSpotProbe.normX, activeSpotProbe.normY)
+            drawTouchProbeReticle(
+                center = probeCenter,
+                accent = probeAccentColor(activeSpotProbe.accentKind),
+                rotationDeg = reticleRotation,
+                pulse = tracePulseProgress
+            )
+        }
+
+        if (!showEyeReticle || !eyeTelemetry.faceDetected) {
+            return@Canvas
+        }
+
         // Glowing J.A.R.V.I.S. tactical corner frame + radial HUD arcs + localized scan beam over face box
         eyeTelemetry.faceBox?.let { face ->
             drawFaceTargetFrame(
                 face = face,
                 projection = projection,
-                accent = frameAccent,
+                accent = if (eyeTelemetry.isTargetLocked) EmeraldSignal else frameAccent,
                 scanFraction = scanLineFraction,
                 rotationDeg = reticleRotation,
-                isActiveScan = isActiveScan
+                isActiveScan = isActiveScan,
+                isTargetLocked = eyeTelemetry.isTargetLocked
+            )
+        }
+
+        // Upgrade 1: Live Biometric Heatmap Visor Overlay — regional thermal/stress blooms mapped over live facial zones
+        if (showBiometricHeatmap) {
+            drawBiometricHeatmapOverlay(
+                eyeTelemetry = eyeTelemetry,
+                zones = heatmapZones,
+                projection = projection,
+                pulse = tracePulseProgress
             )
         }
 
@@ -248,6 +293,12 @@ internal data class FillCenterProjection(
     }
 
     fun mapPoint(point: NormalizedPoint): Offset = mapPoint(point.x, point.y)
+
+    fun unmapPoint(canvasX: Float, canvasY: Float): NormalizedPoint {
+        val nx = if (scaleX > 0f) ((canvasX - offsetX) / scaleX).coerceIn(0f, 1f) else 0.5f
+        val ny = if (scaleY > 0f) ((canvasY - offsetY) / scaleY).coerceIn(0f, 1f) else 0.5f
+        return NormalizedPoint(nx, ny)
+    }
 }
 
 internal fun computeFillCenterProjection(
@@ -277,13 +328,184 @@ internal fun computeFillCenterProjection(
     )
 }
 
+private fun DrawScope.drawBystanderFaceFrame(
+    face: TrackedFaceSnapshot,
+    projection: FillCenterProjection
+) {
+    val topLeft = projection.mapPoint(face.bounds.left, face.bounds.top)
+    val bottomRight = projection.mapPoint(face.bounds.right, face.bounds.bottom)
+    val left = topLeft.x
+    val top = topLeft.y
+    val right = bottomRight.x
+    val bottom = bottomRight.y
+    val boxW = (right - left).coerceAtLeast(16f)
+    val boxH = (bottom - top).coerceAtLeast(16f)
+    val bystanderColor = if (face.isSpeakingLikely) AmberCaution.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.42f)
+
+    drawRoundRect(
+        color = bystanderColor,
+        topLeft = Offset(left, top),
+        size = Size(boxW, boxH),
+        cornerRadius = CornerRadius(12f, 12f),
+        style = Stroke(
+            width = if (face.isSpeakingLikely) 2.0f else 1.4f,
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
+        )
+    )
+    // Subtle diagonal X-bypass corners to visually signify "ignored bystander"
+    val mark = (boxW * 0.10f).coerceIn(8f, 18f)
+    drawLine(bystanderColor, Offset(left + 6f, top + 6f), Offset(left + 6f + mark, top + 6f + mark), 1.6f)
+    drawLine(bystanderColor, Offset(left + 6f + mark, top + 6f), Offset(left + 6f, top + 6f + mark), 1.6f)
+}
+
+private fun DrawScope.drawTouchProbeReticle(
+    center: Offset,
+    accent: Color,
+    rotationDeg: Float,
+    pulse: Float
+) {
+    val outerR = 24f + (pulse * 12f)
+    drawCircle(
+        color = accent.copy(alpha = (1f - pulse) * 0.45f),
+        radius = outerR,
+        center = center,
+        style = Stroke(width = 2.0f)
+    )
+    rotate(degrees = rotationDeg, pivot = center) {
+        drawCircle(
+            color = accent.copy(alpha = 0.88f),
+            radius = 18f,
+            center = center,
+            style = Stroke(
+                width = 2.2f,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 7f))
+            )
+        )
+    }
+    val arm = 12f
+    drawLine(accent, Offset(center.x - 24f, center.y), Offset(center.x - arm, center.y), 2.0f)
+    drawLine(accent, Offset(center.x + arm, center.y), Offset(center.x + 24f, center.y), 2.0f)
+    drawLine(accent, Offset(center.x, center.y - 24f), Offset(center.x, center.y - arm), 2.0f)
+    drawLine(accent, Offset(center.x, center.y + arm), Offset(center.x, center.y + 24f), 2.0f)
+    drawCircle(color = ObsidianVoid.copy(alpha = 0.7f), radius = 6f, center = center)
+    drawCircle(color = accent, radius = 3.8f, center = center)
+}
+
+internal fun probeAccentColor(kind: ProbeAccentKind): Color = when (kind) {
+    ProbeAccentKind.CYAN -> CyanPulse
+    ProbeAccentKind.EMERALD -> EmeraldSignal
+    ProbeAccentKind.AMBER -> AmberCaution
+    ProbeAccentKind.CRIMSON -> CrimsonAlert
+    ProbeAccentKind.MAGENTA -> CyberMagenta
+}
+
+internal fun heatmapZoneColor(intensity: Float): Color {
+    val t = intensity.coerceIn(0f, 1f)
+    return when {
+        t >= 0.70f -> CrimsonAlert
+        t >= 0.45f -> CyberMagenta
+        t >= 0.25f -> AmberCaution
+        else -> EmeraldSignal
+    }
+}
+
+private fun DrawScope.drawBiometricHeatmapOverlay(
+    eyeTelemetry: EyeTelemetry,
+    zones: BiometricHeatmapZones,
+    projection: FillCenterProjection,
+    pulse: Float
+) {
+    val face = eyeTelemetry.faceBox ?: return
+    val topLeft = projection.mapPoint(face.left, face.top)
+    val bottomRight = projection.mapPoint(face.right, face.bottom)
+    val faceW = (bottomRight.x - topLeft.x).coerceAtLeast(48f)
+    val faceH = (bottomRight.y - topLeft.y).coerceAtLeast(48f)
+    val breathScale = 0.94f + 0.12f * kotlin.math.sin(pulse * 2.0 * kotlin.math.PI).toFloat()
+
+    fun drawThermalBloom(center: Offset, baseRadius: Float, intensity: Float) {
+        val clamped = intensity.coerceIn(0f, 1f)
+        val radius = (baseRadius * (0.85f + clamped * 0.45f) * breathScale).coerceAtLeast(18f)
+        val coreColor = heatmapZoneColor(clamped)
+        val coreAlpha = (0.14f + clamped * 0.42f).coerceIn(0.12f, 0.56f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    coreColor.copy(alpha = coreAlpha),
+                    coreColor.copy(alpha = coreAlpha * 0.45f),
+                    Color.Transparent
+                ),
+                center = center,
+                radius = radius
+            ),
+            radius = radius,
+            center = center
+        )
+        if (clamped >= 0.42f) {
+            drawCircle(
+                color = coreColor.copy(alpha = 0.48f),
+                radius = radius * 0.56f,
+                center = center,
+                style = Stroke(
+                    width = 1.4f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
+                )
+            )
+        }
+    }
+
+    // 1. Cranial / head-stability thermal halo around the face center
+    if (zones.cranialStabilityHeat >= 0.22f) {
+        val faceCenter = Offset((topLeft.x + bottomRight.x) / 2f, (topLeft.y + bottomRight.y) / 2f)
+        drawThermalBloom(
+            center = faceCenter,
+            baseRadius = maxOf(faceW, faceH) * 0.58f,
+            intensity = zones.cranialStabilityHeat * 0.85f
+        )
+    }
+
+    // 2. Ocular thermal zones over left & right eyes (driven by pupil dilation + gaze/saccades)
+    val leftEyeCenter = eyeTelemetry.leftEyeBox?.let { projection.mapPoint(it.centerX, it.centerY) }
+        ?: Offset(topLeft.x + faceW * 0.34f, topLeft.y + faceH * 0.38f)
+    val rightEyeCenter = eyeTelemetry.rightEyeBox?.let { projection.mapPoint(it.centerX, it.centerY) }
+        ?: Offset(topLeft.x + faceW * 0.66f, topLeft.y + faceH * 0.38f)
+    drawThermalBloom(leftEyeCenter, faceW * 0.20f, zones.ocularHeat)
+    drawThermalBloom(rightEyeCenter, faceW * 0.20f, zones.ocularHeat)
+
+    // 3. Brow / glabella AU4 furrow zone
+    val browPts = (eyeTelemetry.faceTrace.leftEyebrow + eyeTelemetry.faceTrace.rightEyebrow)
+        .map { projection.mapPoint(it) }
+    val browCenter = if (browPts.isNotEmpty()) {
+        Offset(
+            x = browPts.map { it.x }.average().toFloat(),
+            y = browPts.map { it.y }.average().toFloat()
+        )
+    } else {
+        Offset(topLeft.x + faceW * 0.50f, topLeft.y + faceH * 0.27f)
+    }
+    drawThermalBloom(browCenter, faceW * 0.28f, zones.browHeat)
+
+    // 4. Oral / AU24 lip compression & AU14 asymmetry zone
+    val lipPts = (eyeTelemetry.faceTrace.upperLip + eyeTelemetry.faceTrace.lowerLip)
+        .map { projection.mapPoint(it) }
+    val oralCenter = if (lipPts.isNotEmpty()) {
+        Offset(
+            x = lipPts.map { it.x }.average().toFloat(),
+            y = lipPts.map { it.y }.average().toFloat()
+        )
+    } else {
+        Offset(topLeft.x + faceW * 0.50f, topLeft.y + faceH * 0.72f)
+    }
+    drawThermalBloom(oralCenter, faceW * 0.25f, zones.oralHeat)
+}
+
 private fun DrawScope.drawFaceTargetFrame(
     face: NormalizedRect,
     projection: FillCenterProjection,
     accent: Color,
     scanFraction: Float,
     rotationDeg: Float,
-    isActiveScan: Boolean
+    isActiveScan: Boolean,
+    isTargetLocked: Boolean = false
 ) {
     val topLeft = projection.mapPoint(face.left, face.top)
     val bottomRight = projection.mapPoint(face.right, face.bottom)
@@ -301,40 +523,44 @@ private fun DrawScope.drawFaceTargetFrame(
     val arcSize = Size(hudRadius * 2f, hudRadius * 2f)
     rotate(degrees = rotationDeg * 0.6f, pivot = faceCenter) {
         drawArc(
-            color = CyanPulse.copy(alpha = 0.42f),
+            color = (if (isTargetLocked) EmeraldSignal else CyanPulse).copy(alpha = 0.50f),
             startAngle = -35f,
             sweepAngle = 70f,
             useCenter = false,
             topLeft = arcTopLeft,
             size = arcSize,
-            style = Stroke(width = 2.0f)
+            style = Stroke(width = if (isTargetLocked) 2.6f else 2.0f)
         )
         drawArc(
-            color = CyberMagenta.copy(alpha = 0.44f),
+            color = (if (isTargetLocked) CyanPulse else CyberMagenta).copy(alpha = 0.48f),
             startAngle = 145f,
             sweepAngle = 70f,
             useCenter = false,
             topLeft = arcTopLeft,
             size = arcSize,
-            style = Stroke(width = 2.0f)
+            style = Stroke(width = if (isTargetLocked) 2.6f else 2.0f)
         )
     }
 
-    // Subtle dashed outer lock border
+    // Subtle dashed outer lock border (or double-solid highlight when Target Lock-On is active)
     drawRoundRect(
-        color = accent.copy(alpha = 0.28f),
+        color = accent.copy(alpha = if (isTargetLocked) 0.55f else 0.28f),
         topLeft = Offset(left, top),
         size = Size(boxW, boxH),
         cornerRadius = CornerRadius(14f, 14f),
-        style = Stroke(
-            width = 1.4f,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f))
-        )
+        style = if (isTargetLocked) {
+            Stroke(width = 2.0f)
+        } else {
+            Stroke(
+                width = 1.4f,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f))
+            )
+        }
     )
 
     // Sharp J.A.R.V.I.S. corner brackets hugging the face target
     val corner = (boxW * 0.14f).coerceIn(14f, 34f)
-    val stroke = 2.8f
+    val stroke = if (isTargetLocked) 3.4f else 2.8f
     drawLine(accent, Offset(left, top), Offset(left + corner, top), stroke)
     drawLine(accent, Offset(left, top), Offset(left, top + corner), stroke)
     drawLine(accent, Offset(right, top), Offset(right - corner, top), stroke)
@@ -1000,3 +1226,148 @@ fun LiveFaceDiagnosisOverlay(
         }
     }
 }
+
+@Composable
+fun AiVisionSpotProbeOverlay(
+    probe: AiVisionSpotProbe,
+    frameWidth: Int,
+    frameHeight: Int,
+    isFullScreen: Boolean,
+    onDismiss: () -> Unit,
+    onLockTappedFace: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent = probeAccentColor(probe.accentKind)
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val widthPx = with(density) { maxWidth.toPx() }
+        val heightPx = with(density) { maxHeight.toPx() }
+        val sidePadPx = with(density) { 10.dp.toPx() }
+        val topSafePx = with(density) { (if (isFullScreen) 92.dp else 46.dp).toPx() }
+        val bottomSafePx = with(density) { (if (isFullScreen) 210.dp else 62.dp).toPx() }
+        val cardEstW = with(density) { 276.dp.toPx() }
+        val cardEstH = with(density) { (if (probe.tappedOtherFaceTrackingId != null) 148.dp else 112.dp).toPx() }
+
+        val projection = computeFillCenterProjection(
+            frameWidth = frameWidth,
+            frameHeight = frameHeight,
+            canvasW = widthPx,
+            canvasH = heightPx
+        )
+        val anchorPx = projection.mapPoint(probe.normX, probe.normY)
+        val preferAbove = anchorPx.y > (heightPx * 0.56f)
+        val rawY = if (preferAbove) {
+            anchorPx.y - cardEstH - with(density) { 26.dp.toPx() }
+        } else {
+            anchorPx.y + with(density) { 26.dp.toPx() }
+        }
+        val clampedX = (anchorPx.x - cardEstW / 2f).coerceIn(
+            sidePadPx,
+            (widthPx - cardEstW - sidePadPx).coerceAtLeast(sidePadPx)
+        )
+        val clampedY = rawY.coerceIn(
+            topSafePx,
+            (heightPx - bottomSafePx - cardEstH).coerceAtLeast(topSafePx)
+        )
+
+        Surface(
+            modifier = Modifier
+                .offset { IntOffset(clampedX.roundToInt(), clampedY.roundToInt()) }
+                .widthIn(min = 220.dp, max = 286.dp)
+                .testTag("ai_vision_probe_card"),
+            shape = RoundedCornerShape(14.dp),
+            color = ObsidianVoid.copy(alpha = 0.94f),
+            border = BorderStroke(1.4.dp, accent.copy(alpha = 0.90f))
+        ) {
+            Column(
+                modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.TouchApp,
+                            contentDescription = "AI vision touch probe",
+                            tint = accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = probe.regionTitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("dismiss_vision_probe_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Close AI vision spot inspector",
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = probe.primaryReading,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 6.dp)
+                )
+
+                Text(
+                    text = probe.aiInterpretation,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.84f),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 6.dp)
+                )
+
+                val otherId = probe.tappedOtherFaceTrackingId
+                if (otherId != null) {
+                    FilledTonalButton(
+                        onClick = { onLockTappedFace(otherId) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, end = 6.dp)
+                            .testTag("lock_tapped_face_button"),
+                        shape = HoloButtonShape,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = EmeraldSignal.copy(alpha = 0.24f),
+                            contentColor = EmeraldSignal
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.GpsFixed,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = " Lock Target Here",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

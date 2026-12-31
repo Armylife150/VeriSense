@@ -121,6 +121,29 @@ fun PolygraphOscilloscope(
             drawGlowingTrace(AmberCaution.copy(alpha = 0.85f), 2.0f) { it.breathWaveNorm }
             drawGlowingTrace(EmeraldSignal.copy(alpha = 0.92f), 2.4f) { it.voiceStrainNorm }
             drawGlowingTrace(CyanPulse, 2.8f) { it.pupilDeltaNorm }
+
+            // Idea 2: Question-Synced Timeline Bookmark pins directly on the oscilloscope trace
+            series.forEachIndexed { idx, pt ->
+                if (pt.isBookmarked) {
+                    val x = idx * stepX
+                    drawLine(
+                        color = AmberCaution.copy(alpha = 0.9f),
+                        start = Offset(x, 4f),
+                        end = Offset(x, h - 4f),
+                        strokeWidth = 2.2f
+                    )
+                    drawCircle(
+                        color = AmberCaution.copy(alpha = 0.32f),
+                        radius = 8f,
+                        center = Offset(x, 8f)
+                    )
+                    drawCircle(
+                        color = AmberCaution,
+                        radius = 4f,
+                        center = Offset(x, 8f)
+                    )
+                }
+            }
         }
     }
 }

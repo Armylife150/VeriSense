@@ -79,10 +79,12 @@ import com.example.firebase.AiMemoryRepository
 import com.example.firebase.FaceDatabaseRepository
 import com.example.firebase.InvestigationRepository
 import com.example.firebase.ScanReportRepository
+import com.example.firebase.SubjectBaselineRepository
 import com.example.firebase.configureAppCheck
 import com.example.firebase.signOutGoogle
 import com.example.model.ScanPhase
 import com.example.sensors.AppPreferences
+import com.example.sensors.BleBiometricSensorManager
 import com.example.sensors.EvidenceMediaStore
 import com.example.sensors.ScreenCaptureService
 import com.example.sensors.ScreenCaptureStateHolder
@@ -182,6 +184,7 @@ fun VeriSenseRoot() {
                             investigationRepository = InvestigationRepository(context.applicationContext),
                             aiMemoryRepository = AiMemoryRepository(context.applicationContext),
                             faceDatabaseRepository = FaceDatabaseRepository(context.applicationContext),
+                            subjectBaselineRepository = SubjectBaselineRepository(context.applicationContext),
                             evidenceMediaStore = EvidenceMediaStore(context.applicationContext),
                             voiceBriefingSpeaker = JarvisVoiceBriefingEngine(context.applicationContext),
                             subjectDossierStore = SubjectDossierStore(context.applicationContext),
@@ -202,7 +205,8 @@ fun VeriSenseRoot() {
                             initialFaceProfiles = prefs.getEnrolledFaceProfiles(),
                             onSaveFaceProfiles = prefs::saveEnrolledFaceProfiles,
                             initialLiveFaceAutoMatch = prefs.getLiveFaceAutoMatchEnabled(),
-                            onSaveLiveFaceAutoMatch = prefs::setLiveFaceAutoMatchEnabled
+                            onSaveLiveFaceAutoMatch = prefs::setLiveFaceAutoMatchEnabled,
+                            bleSensorManager = BleBiometricSensorManager(context.applicationContext)
                         )
                     }
                 }
@@ -233,8 +237,10 @@ fun VeriSenseRoot() {
                         val prefs = AppPreferences(context.applicationContext)
                         VeriSenseViewModel(
                             reportRepository = null,
+                            investigationRepository = null,
                             aiMemoryRepository = null,
                             faceDatabaseRepository = null,
+                            subjectBaselineRepository = null,
                             evidenceMediaStore = EvidenceMediaStore(context.applicationContext),
                             voiceBriefingSpeaker = JarvisVoiceBriefingEngine(context.applicationContext),
                             subjectDossierStore = SubjectDossierStore(context.applicationContext),
@@ -255,7 +261,8 @@ fun VeriSenseRoot() {
                             initialFaceProfiles = prefs.getEnrolledFaceProfiles(),
                             onSaveFaceProfiles = prefs::saveEnrolledFaceProfiles,
                             initialLiveFaceAutoMatch = prefs.getLiveFaceAutoMatchEnabled(),
-                            onSaveLiveFaceAutoMatch = prefs::setLiveFaceAutoMatchEnabled
+                            onSaveLiveFaceAutoMatch = prefs::setLiveFaceAutoMatchEnabled,
+                            bleSensorManager = BleBiometricSensorManager(context.applicationContext)
                         )
                     }
                 }
@@ -828,6 +835,31 @@ fun VeriSenseApp(
                         onSelectFollowUpQuestion = { q ->
                             viewModel.applyFollowUpQuestion(q, navigateToScanner = false)
                         },
+                        onInspectViewerSpot = viewModel::inspectViewerSpot,
+                        onDismissSpotProbe = viewModel::dismissViewerSpotProbe,
+                        onToggleTargetLock = viewModel::toggleTargetLockOn,
+                        onLockTargetById = viewModel::lockTargetByTrackingId,
+                        onCycleLockedTarget = viewModel::cycleLockedTarget,
+                        onSaveSubjectBaseline = { viewModel.saveCurrentBaselineForSubject() },
+                        onApplySubjectBaseline = viewModel::applySubjectBaseline,
+                        onDismissBaselineStatus = viewModel::clearBaselineStatusMessage,
+                        onMarkQuestionBookmark = { viewModel.markQuestionBookmark() },
+                        onToggleAutoBookmarkPauses = viewModel::toggleAutoBookmarkPauses,
+                        onUseLiveCoachQuestion = viewModel::useLiveCoachQuestion,
+                        onSharpenLiveCoachWithAi = viewModel::sharpenLiveCoachWithAi,
+                        onDismissLiveCoach = viewModel::dismissLiveCoach,
+                        onToggleBiometricHeatmap = viewModel::toggleBiometricHeatmap,
+                        onArmLatencyTimer = { viewModel.armQuestionLatencyTimer() },
+                        onSelectPlaybook = { pb -> viewModel.selectInterviewPlaybook(pb) },
+                        onAdvancePlaybookStep = viewModel::advancePlaybookStep,
+                        onStopPlaybook = viewModel::stopInterviewPlaybook,
+                        onLogClaimStatement = viewModel::logLiveClaimStatement,
+                        onRunAiClaimRadar = viewModel::runAiClaimRadarScan,
+                        onStartBleScan = viewModel::startBleSensorScan,
+                        onStopBleScan = viewModel::stopBleSensorScan,
+                        onConnectBleDevice = viewModel::connectBleSensor,
+                        onDisconnectBleDevice = viewModel::disconnectBleSensor,
+                        onCaptureBleBaseline = viewModel::captureBleBaseline,
                         modifier = Modifier.weight(1f)
                     )
 
@@ -892,6 +924,8 @@ fun VeriSenseApp(
                         onAskFollowUp = { q ->
                             viewModel.applyFollowUpQuestion(q, navigateToScanner = true)
                         },
+                        onCompareReportMoment = viewModel::compareReportMomentWithAi,
+                        onCompareTwoReports = viewModel::compareTwoReportsWithAi,
                         modifier = Modifier.weight(1f)
                     )
 

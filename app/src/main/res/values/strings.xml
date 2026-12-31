@@ -12,7 +12,7 @@
     <string name="permission_title">Multimodal Biometric Sensors</string>
     <string name="permission_subtitle">VeriSense uses your Pixel camera and microphone in real time to track eye movement, optical pupil dilation, minute facial micro-expressions, breathing cadence, and vocal tone shifts.</string>
     <string name="permission_cta">Enable Camera &amp; Microphone</string>
-    <string name="calibrate_baseline">Calibrate (5s)</string>
+    <string name="calibrate_baseline">Calibrate (10s)</string>
     <string name="recalibrate_baseline">Recalibrate</string>
     <string name="stop_and_analyze">Analyze with AI</string>
     <string name="cancel_scan">Cancel</string>

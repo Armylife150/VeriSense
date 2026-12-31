@@ -18,7 +18,42 @@ data class NormalizedRect(
     val height: Float get() = (bottom - top).coerceAtLeast(0f)
     val centerX: Float get() = (left + right) / 2f
     val centerY: Float get() = (top + bottom) / 2f
+
+    fun contains(x: Float, y: Float, pad: Float = 0f): Boolean {
+        return x in (left - pad)..(right + pad) && y in (top - pad)..(bottom + pad)
+    }
 }
+
+data class TrackedFaceSnapshot(
+    val trackingId: Int,
+    val bounds: NormalizedRect,
+    val isLockedTarget: Boolean = false,
+    val isPrimary: Boolean = false,
+    val isSpeakingLikely: Boolean = false,
+    val lipAperture: Float = 0f,
+    val smileProbability: Float = 0f,
+    val headYawDeg: Float = 0f
+)
+
+enum class ProbeAccentKind {
+    CYAN,
+    EMERALD,
+    AMBER,
+    CRIMSON,
+    MAGENTA
+}
+
+data class AiVisionSpotProbe(
+    val normX: Float,
+    val normY: Float,
+    val regionTitle: String,
+    val primaryReading: String,
+    val aiInterpretation: String,
+    val confidenceLabel: String,
+    val accentKind: ProbeAccentKind = ProbeAccentKind.CYAN,
+    val tappedOtherFaceTrackingId: Int? = null,
+    val tappedOtherFaceLabel: String? = null
+)
 
 data class FaceTraceContours(
     val faceOval: List<NormalizedPoint> = emptyList(),
@@ -61,7 +96,13 @@ data class EyeTelemetry(
     val blinkRatePerMin: Float = 0f,
     val totalBlinksInWindow: Int = 0,
     val saccadeVelocity: Float = 0f,
-    val rapidSaccadeCount: Int = 0
+    val rapidSaccadeCount: Int = 0,
+    val activeTrackingId: Int? = null,
+    val isTargetLocked: Boolean = false,
+    val isTargetOccluded: Boolean = false,
+    val detectedFaces: List<TrackedFaceSnapshot> = emptyList(),
+    val bystanderSpeakingDetected: Boolean = false,
+    val lockedTargetSpeakingLikely: Boolean = false
 )
 
 data class FacialMicroTelemetry(
@@ -81,6 +122,165 @@ data class FacialMicroTelemetry(
     val activeMicroCues: List<String> = emptyList()
 )
 
+enum class VoiceprintStatus {
+    IDLE,
+    CALIBRATING,
+    LOCKED,
+    OFF_AXIS_HOLD,
+    MISMATCH
+}
+
+data class VoiceprintState(
+    val status: VoiceprintStatus = VoiceprintStatus.IDLE,
+    val calibrationProgressPercent: Int = 0,
+    val matchPercent: Int = 0,
+    val isLocked: Boolean = false,
+    val sampleFrames: Int = 0,
+    val templateVector: List<Float> = emptyList(),
+    val isOffAxisOverrideActive: Boolean = false
+)
+
+data class SubjectBaselineProfile(
+    val id: String = "",
+    val subjectKey: String = "",
+    val subjectName: String = "",
+    val restingPupilRatio: Float = 0.34f,
+    val restingBlinkRatePerMin: Float = 14f,
+    val restingBrowTension: Float = 0.25f,
+    val restingLipCompression: Float = 0.25f,
+    val restingVoicePitchHz: Float = 145f,
+    val restingBreathRateBpm: Float = 14f,
+    val voiceprintVector: List<Float> = emptyList(),
+    val sampleSeconds: Int = 10,
+    val calibratedAtMs: Long = System.currentTimeMillis()
+) {
+    fun toBaselineProfile(): BaselineProfile {
+        return BaselineProfile(
+            isCalibrated = true,
+            calibratedAtMs = calibratedAtMs,
+            restingPupilRatio = restingPupilRatio.takeIf { it.isFinite() && it > 0.05f } ?: 0.34f,
+            restingBlinkRatePerMin = restingBlinkRatePerMin.takeIf { it.isFinite() && it >= 2f } ?: 14f,
+            restingBrowTension = restingBrowTension.takeIf { it.isFinite() } ?: 0.25f,
+            restingLipCompression = restingLipCompression.takeIf { it.isFinite() } ?: 0.25f,
+            restingVoicePitchHz = restingVoicePitchHz.takeIf { it.isFinite() && it >= 60f } ?: 145f,
+            restingBreathRateBpm = restingBreathRateBpm.takeIf { it.isFinite() && it >= 4f } ?: 14f,
+            subjectName = subjectName,
+            voiceprintVector = voiceprintVector,
+            calibrationDurationSec = sampleSeconds.coerceIn(5, 30)
+        )
+    }
+}
+
+data class QuestionBookmark(
+    val id: String,
+    val elapsedSec: Int,
+    val timestampLabel: String,
+    val questionText: String,
+    val isAutoPause: Boolean = false,
+    val stressAtMark: Int = 0
+)
+
+data class ScanMomentSnapshot(
+    val elapsedSec: Int,
+    val timestampLabel: String,
+    val stressIndex: Int,
+    val pupilDeltaPercent: Float,
+    val gazeZone: String = "Center",
+    val blinkRatePerMin: Float = 14f,
+    val browTension: Float = 0f,
+    val lipCompression: Float = 0f,
+    val visemeState: String = "NEUTRAL",
+    val pitchHz: Float = 0f,
+    val pitchDeltaPercent: Float = 0f,
+    val vocalJitterPercent: Float = 0f,
+    val breathBpm: Float = 0f,
+    val activeCues: List<String> = emptyList(),
+    val bookmarkLabel: String = "",
+    val voiceprintMatchPercent: Int? = null
+)
+
+data class LiveCoachSuggestion(
+    val triggerCluster: String,
+    val discrepancySummary: String,
+    val suggestedQuestion: String,
+    val severity: Int = 55,
+    val isAiRefined: Boolean = false,
+    val triggeredAtMs: Long = System.currentTimeMillis()
+)
+
+sealed interface MomentComparisonUiState {
+    data object Idle : MomentComparisonUiState
+    data class Loading(val timestampLabel: String) : MomentComparisonUiState
+    data class Success(
+        val timestampLabel: String,
+        val headline: String,
+        val baselineComparison: String,
+        val keyShiftBullets: List<String>
+    ) : MomentComparisonUiState
+    data class Error(val timestampLabel: String, val message: String) : MomentComparisonUiState
+}
+
+/**
+ * Upgrade 1: Live regional thermal/stress intensities mapped directly onto facial zones
+ * in the Biometric Heatmap Visor Overlay.
+ */
+data class BiometricHeatmapZones(
+    val ocularHeat: Float = 0f,
+    val browHeat: Float = 0f,
+    val oralHeat: Float = 0f,
+    val cranialStabilityHeat: Float = 0f,
+    val dominantZone: String = "Balanced"
+) {
+    companion object {
+        fun fromTelemetry(eye: EyeTelemetry, facial: FacialMicroTelemetry): BiometricHeatmapZones {
+            if (!eye.faceDetected) return BiometricHeatmapZones()
+            val pupilHeat = (kotlin.math.abs(eye.pupilBaselineDeltaPercent) / 14f).coerceIn(0f, 1f)
+            val gazeHeat = if (!eye.gazeZone.equals("Center", ignoreCase = true)) 0.45f else 0f
+            val saccadeHeat = (eye.rapidSaccadeCount / 4f).coerceIn(0f, 0.55f)
+            val ocular = maxOf(pupilHeat, gazeHeat + saccadeHeat * 0.6f).coerceIn(0f, 1f)
+
+            val brow = facial.browTension.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+            val lipPress = facial.lipCompression.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+            val mouthAsym = ((facial.mouthAsymmetry.takeIf { it.isFinite() } ?: 0f) * 3.8f).coerceIn(0f, 1f)
+            val oral = maxOf(lipPress, mouthAsym).coerceIn(0f, 1f)
+
+            val cranial = (facial.headMicroTremor.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, 1f)
+
+            val dominant = when {
+                maxOf(ocular, brow, oral, cranial) < 0.32f -> "Calm Baseline"
+                ocular >= brow && ocular >= oral && ocular >= cranial -> "Ocular / Pupils"
+                brow >= ocular && brow >= oral && brow >= cranial -> "Brow AU4"
+                oral >= ocular && oral >= brow && oral >= cranial -> "Oral / Lips AU24"
+                else -> "Head Tremor"
+            }
+            return BiometricHeatmapZones(
+                ocularHeat = ocular,
+                browHeat = brow,
+                oralHeat = oral,
+                cranialStabilityHeat = cranial,
+                dominantZone = dominant
+            )
+        }
+    }
+}
+
+/**
+ * Upgrade 5: Side-by-Side Cross-Interview Comparison Lab AI delta brief UI state.
+ */
+sealed interface CrossInterviewComparisonState {
+    data object Idle : CrossInterviewComparisonState
+    data object Loading : CrossInterviewComparisonState
+    data class Success(
+        val reportAId: String,
+        val reportBId: String,
+        val headline: String,
+        val consistencyVerdict: String,
+        val deltaSummary: String,
+        val shiftedSignals: List<String>
+    ) : CrossInterviewComparisonState
+    data class Error(val message: String) : CrossInterviewComparisonState
+}
+
 data class VoiceBreathTelemetry(
     val isMicrophoneActive: Boolean = false,
     val isVoiceDetected: Boolean = false,
@@ -91,7 +291,8 @@ data class VoiceBreathTelemetry(
     val spectralTension: Float = 0f,
     val acousticBreathRateBpm: Float = 0f,
     val breathIrregularity: Float = 0f,
-    val waveformSamples: List<Float> = List(36) { 0f }
+    val waveformSamples: List<Float> = List(36) { 0f },
+    val voiceFrameVector: List<Float> = emptyList()
 )
 
 data class BaselineProfile(
@@ -103,13 +304,17 @@ data class BaselineProfile(
     val restingLipCompression: Float = 0.25f,
     val restingVoicePitchHz: Float = 145f,
     val restingBreathRateBpm: Float = 14f,
-    val baselineFaceFrame: Bitmap? = null
+    val baselineFaceFrame: Bitmap? = null,
+    val subjectName: String = "",
+    val voiceprintVector: List<Float> = emptyList(),
+    val calibrationDurationSec: Int = 10
 )
 
 data class TelemetrySeriesPoint(
     val pupilDeltaNorm: Float,
     val voiceStrainNorm: Float,
-    val breathWaveNorm: Float
+    val breathWaveNorm: Float,
+    val isBookmarked: Boolean = false
 )
 
 data class LiveTelemetryState(
@@ -122,6 +327,9 @@ data class LiveTelemetryState(
     val probableOutcomeLabel: String = "Awaiting Face Lock",
     val probableTruthPercent: Int = 50,
     val probableLiePercent: Int = 50,
+    val bystanderAudioSuppressed: Boolean = false,
+    val audioGateReason: String = "",
+    val voiceprint: VoiceprintState = VoiceprintState(),
     val series: List<TelemetrySeriesPoint> = List(60) { TelemetrySeriesPoint(0f, 0f, 0f) }
 )
 
@@ -151,7 +359,14 @@ data class ScanWindowSummary(
     val responseFaceFrame: Bitmap?,
     val closeUpEyeStrip: Bitmap?,
     val lipCropSequence: List<Bitmap> = emptyList(),
-    val recordedAudioWav: ByteArray?
+    val recordedAudioWav: ByteArray?,
+    val questionBookmarks: List<QuestionBookmark> = emptyList(),
+    val momentTimeline: List<ScanMomentSnapshot> = emptyList(),
+    val latencyEvents: List<com.example.sensors.ResponseLatencyEvent> = emptyList(),
+    val playbookSummary: com.example.sensors.PlaybookComparisonSummary? = null,
+    val extractedClaims: List<com.example.ai.ExtractedClaim> = emptyList(),
+    val claimClashes: List<com.example.ai.ClaimClashAlert> = emptyList(),
+    val bleReading: com.example.sensors.BleBiometricReading? = null
 )
 
 data class ModalityBreakdown(
@@ -209,7 +424,21 @@ data class AiCueAnalysisReport(
     val keyCues: List<String>,
     val calibrationUsed: Boolean,
     val followUpQuestions: List<String> = emptyList(),
-    val contradictionAlert: String = ""
+    val contradictionAlert: String = "",
+    val questionBookmarks: List<QuestionBookmark> = emptyList(),
+    val momentTimeline: List<ScanMomentSnapshot> = emptyList(),
+    val baselinePupilRatio: Float = 0.34f,
+    val baselineBlinkRatePerMin: Float = 14f,
+    val baselineBrowTension: Float = 0.25f,
+    val baselineLipCompression: Float = 0.25f,
+    val baselineVoicePitchHz: Float = 145f,
+    val baselineBreathRateBpm: Float = 14f,
+    val baselineSubjectName: String = "",
+    val latencyEvents: List<com.example.sensors.ResponseLatencyEvent> = emptyList(),
+    val playbookSummary: com.example.sensors.PlaybookComparisonSummary? = null,
+    val extractedClaims: List<com.example.ai.ExtractedClaim> = emptyList(),
+    val claimClashes: List<com.example.ai.ClaimClashAlert> = emptyList(),
+    val bleReading: com.example.sensors.BleBiometricReading? = null
 )
 
 enum class ScanPhase {

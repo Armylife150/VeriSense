@@ -86,19 +86,28 @@ import com.example.model.ActiveIdentifiedSubject
 import com.example.model.AiCueAnalysisReport
 import com.example.model.AiFeedbackRule
 import com.example.model.AiReportUiState
+import com.example.model.CrossInterviewComparisonState
 import com.example.model.EvidenceMediaType
 import com.example.model.FactualEstimateItem
 import com.example.model.InvestigationStatus
 import com.example.model.ModalityBreakdown
+import com.example.model.MomentComparisonUiState
+import com.example.model.ScanMomentSnapshot
 import com.example.sensors.ForensicPdfExporter
+import com.example.sensors.ResponseLatencyChronometer
 import com.example.sensors.SubjectDossierProfile
 import com.example.ui.components.AiCoachFeedbackCard
+import com.example.ui.components.CrossInterviewCompareLab
 import com.example.ui.components.DetailedInvestigationLogCard
 import com.example.ui.components.EvidenceMediaSection
 import com.example.ui.components.FuturisticBackdrop
 import com.example.ui.components.HoloButtonShape
 import com.example.ui.components.HoloCardShape
 import com.example.ui.components.HoloPanel
+import com.example.ui.components.PostScanMomentReplayCard
+import com.example.ui.components.ReportBleBiometricCard
+import com.example.ui.components.ReportClaimTimelineCard
+import com.example.ui.components.ReportPlaybookCqtSummaryCard
 import com.example.ui.components.StressIndexArcGauge
 import com.example.ui.components.TimelineSeekRequest
 import com.example.ui.theme.AmberCaution
@@ -132,7 +141,9 @@ fun ReportScreen(
     onDeleteLearnedRule: (String) -> Unit = {},
     onIdentifySubject: (AiCueAnalysisReport) -> Unit = {},
     onSpeakBriefing: (AiCueAnalysisReport) -> Unit = {},
-    onAskFollowUp: (String) -> Unit = {}
+    onAskFollowUp: (String) -> Unit = {},
+    onCompareReportMoment: (AiCueAnalysisReport, ScanMomentSnapshot) -> Unit = { _, _ -> },
+    onCompareTwoReports: (AiCueAnalysisReport, AiCueAnalysisReport) -> Unit = { _, _ -> }
 ) {
     FuturisticBackdrop(
         modifier = modifier
@@ -184,6 +195,8 @@ fun ReportScreen(
                     aiCoachError = uiState.aiCoachError,
                     activeIdentifiedSubject = uiState.activeIdentifiedSubject,
                     activeSubjectDossier = uiState.activeSubjectDossier,
+                    momentComparisonState = uiState.momentComparisonState,
+                    crossInterviewComparisonState = uiState.crossInterviewComparisonState,
                     onSelectReport = onSelectReport,
                     onDeleteReport = onDeleteReport,
                     onSaveInvestigation = onSaveInvestigation,
@@ -194,6 +207,8 @@ fun ReportScreen(
                     onIdentifySubject = { onIdentifySubject(reportState.report) },
                     onSpeakBriefing = { onSpeakBriefing(reportState.report) },
                     onAskFollowUp = onAskFollowUp,
+                    onCompareMoment = { moment -> onCompareReportMoment(reportState.report, moment) },
+                    onCompareTwoReports = onCompareTwoReports,
                     onNewScan = onNavigateToScanner
                 )
             }
@@ -217,6 +232,8 @@ private fun ReportDetailContent(
     aiCoachError: String?,
     activeIdentifiedSubject: ActiveIdentifiedSubject? = null,
     activeSubjectDossier: SubjectDossierProfile? = null,
+    momentComparisonState: MomentComparisonUiState = MomentComparisonUiState.Idle,
+    crossInterviewComparisonState: CrossInterviewComparisonState = CrossInterviewComparisonState.Idle,
     onSelectReport: (String) -> Unit,
     onDeleteReport: (String) -> Unit,
     onSaveInvestigation: (report: AiCueAnalysisReport, title: String, subjectName: String, notes: String, status: InvestigationStatus) -> Unit,
@@ -227,6 +244,8 @@ private fun ReportDetailContent(
     onIdentifySubject: () -> Unit = {},
     onSpeakBriefing: () -> Unit = {},
     onAskFollowUp: (String) -> Unit = {},
+    onCompareMoment: (ScanMomentSnapshot) -> Unit = {},
+    onCompareTwoReports: (AiCueAnalysisReport, AiCueAnalysisReport) -> Unit = { _, _ -> },
     onNewScan: () -> Unit
 ) {
     val context = LocalContext.current
@@ -734,6 +753,112 @@ private fun ReportDetailContent(
             seekRequest = seekRequest
         )
 
+        // Idea 3: Interactive Post-Scan Moment Replay (synchronized spike timeline + Moment vs. Baseline AI compare)
+        if (report.momentTimeline.isNotEmpty()) {
+            PostScanMomentReplayCard(
+                report = report,
+                comparisonState = momentComparisonState,
+                hasPlayableMedia = hasSeekableMedia,
+                onSeekToMs = { targetMs -> seekRequest = TimelineSeekRequest(targetMs.coerceAtLeast(0L).toInt()) },
+                onCompareMomentWithAi = onCompareMoment
+            )
+        }
+
+        // Idea 2: Question-Synced Timeline Bookmarks strip
+        if (report.questionBookmarks.isNotEmpty()) {
+            HoloPanel(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("report_question_bookmarks_card"),
+                accent = AmberCaution,
+                contentPadding = 12.dp
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "QUESTION-SYNCED TIMELINE BOOKMARKS (${report.questionBookmarks.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = AmberCaution
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        report.questionBookmarks.forEachIndexed { idx, bm ->
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    if (hasSeekableMedia) {
+                                        seekRequest = TimelineSeekRequest((bm.elapsedSec * 1_000).coerceAtLeast(0))
+                                    }
+                                },
+                                modifier = Modifier.testTag("report_bookmark_chip_$idx"),
+                                label = {
+                                    Text(
+                                        text = "${bm.timestampLabel} • ${bm.questionText.take(28)}${if (bm.isAutoPause) " (Auto)" else ""}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = ObsidianElevated,
+                                    labelColor = AmberCaution
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Hardware Bluetooth BLE Cardiovascular Telemetry (Blood Pressure / HR / HRV / SpO2)
+        report.bleReading?.takeIf { it.hasAnyMeasurement }?.let { ble ->
+            ReportBleBiometricCard(reading = ble)
+        }
+
+        // Upgrade 3: CQT Control-vs.-Critical Playbook Summary Card
+        report.playbookSummary?.let { pbSummary ->
+            ReportPlaybookCqtSummaryCard(summary = pbSummary)
+        }
+
+        // Upgrade 2: Response Latency & Cognitive Load Chronometer Summary
+        if (report.latencyEvents.isNotEmpty()) {
+            HoloPanel(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("report_latency_summary_card"),
+                accent = CyanPulse,
+                contentPadding = 12.dp
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val avgMs = report.latencyEvents.map { it.latencyMs }.average().toLong()
+                    Text(
+                        text = "RESPONSE LATENCY CHRONOMETER (${report.latencyEvents.size} EVENTS • AVG ${ResponseLatencyChronometer.formatSeconds(avgMs)})",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = CyanPulse
+                    )
+                    report.latencyEvents.take(5).forEach { ev ->
+                        Text(
+                            text = "[${ev.timestampLabel}] ${ResponseLatencyChronometer.formatSeconds(ev.latencyMs)} (${ev.classification.label}) — ${ev.questionText.take(64)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+
+        // Upgrade 4: Claim Timeline & Contradiction Graph
+        if (report.extractedClaims.isNotEmpty() || report.claimClashes.isNotEmpty()) {
+            ReportClaimTimelineCard(
+                claims = report.extractedClaims,
+                clashes = report.claimClashes
+            )
+        }
+
         // Detailed AI Q&A Investigation Log (with Jump-to-Timestamp buttons when media is present)
         DetailedInvestigationLogCard(
             questionAsked = report.question,
@@ -1011,6 +1136,14 @@ private fun ReportDetailContent(
                 }
             }
         }
+
+        // Upgrade 5: Side-by-Side Cross-Interview Comparison Lab
+        CrossInterviewCompareLab(
+            reports = sessionReports,
+            primaryReportId = report.id,
+            comparisonState = crossInterviewComparisonState,
+            onRunAiDeltaBrief = onCompareTwoReports
+        )
 
         // Interactive AI Coaching & Persistent Mistake Memory Card
         AiCoachFeedbackCard(

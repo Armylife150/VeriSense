@@ -247,6 +247,18 @@ class VoiceBreathAnalyzer(
             (peak * 2.8f).coerceIn(0f, 1f)
         }
 
+        val voiceFrameVector = if (isVoiceActive && pitchHz in 65f..420f) {
+            VoiceprintEngine.extractFrameVoiceprint(
+                samples = samples,
+                count = count,
+                pitchHz = pitchHz,
+                zcr = zcr,
+                spectralTension = spectralTension
+            )
+        } else {
+            emptyList()
+        }
+
         return VoiceBreathTelemetry(
             isMicrophoneActive = true,
             isVoiceDetected = isVoiceActive,
@@ -257,7 +269,8 @@ class VoiceBreathAnalyzer(
             spectralTension = spectralTension,
             acousticBreathRateBpm = breathStats.first,
             breathIrregularity = breathStats.second,
-            waveformSamples = bars
+            waveformSamples = bars,
+            voiceFrameVector = voiceFrameVector
         )
     }
 

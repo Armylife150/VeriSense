@@ -42,7 +42,8 @@ service cloud.firestore {
     function isValidLog(e) {
       return e is map && e.size() == 5 &&
         e.keys().hasAll(['timestampLabel', 'questionAsked', 'responseGiven', 'aiObservation', 'cueFlag']) &&
-        e.responseGiven is string && e.responseGiven.size() <= 600;
+        e.responseGiven is string && e.responseGiven.size() <= 600 &&
+        e.aiObservation is string && e.aiObservation.size() <= 600;
     }
 
     function isValidDetailedLog(entries) {
@@ -88,8 +89,10 @@ service cloud.firestore {
         d.pupilDilationScore is int && d.pupilDilationScore >= 0 && d.pupilDilationScore <= 100 &&
         d.microExpressionsScore is int && d.microExpressionsScore >= 0 && d.microExpressionsScore <= 100 &&
         d.breathingVoiceScore is int && d.breathingVoiceScore >= 0 && d.breathingVoiceScore <= 100 &&
-        d.eyeMovementStatus is string && d.pupilDilationStatus is string &&
-        d.microExpressionsStatus is string && d.breathingVoiceStatus is string &&
+        d.eyeMovementStatus is string && d.eyeMovementStatus.size() <= 60 &&
+        d.pupilDilationStatus is string && d.pupilDilationStatus.size() <= 60 &&
+        d.microExpressionsStatus is string && d.microExpressionsStatus.size() <= 60 &&
+        d.breathingVoiceStatus is string && d.breathingVoiceStatus.size() <= 60 &&
         d.eyeMovementDetail is string && d.pupilDilationDetail is string &&
         d.microExpressionsDetail is string && d.breathingVoiceDetail is string &&
         d.eyeMovementDetail.size() <= 1000 && d.pupilDilationDetail.size() <= 1000 &&
@@ -289,6 +292,80 @@ service cloud.firestore {
         isValidFaceProfileUpdate();
 
       allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(profileId);
+    }
+
+    function isValidVoiceprintVector(vec) {
+      return vec is list && (
+        vec.size() == 0 || (
+          vec.size() == 16 &&
+          vec[0] is number && vec[0] >= -1.0 && vec[0] <= 1.0 &&
+          vec[5] is number && vec[5] >= -1.0 && vec[5] <= 1.0 &&
+          vec[10] is number && vec[10] >= -1.0 && vec[10] <= 1.0 &&
+          vec[15] is number && vec[15] >= -1.0 && vec[15] <= 1.0
+        )
+      );
+    }
+
+    function isValidSubjectBaselineFields(d) {
+      return d.subjectName is string && d.subjectName.size() >= 1 && d.subjectName.size() <= 100 &&
+        d.restingPupilRatio is number && d.restingPupilRatio >= 0.05 && d.restingPupilRatio <= 0.95 &&
+        d.restingBlinkRatePerMin is number && d.restingBlinkRatePerMin >= 1.0 && d.restingBlinkRatePerMin <= 60.0 &&
+        d.restingBrowTension is number && d.restingBrowTension >= 0.0 && d.restingBrowTension <= 1.0 &&
+        d.restingLipCompression is number && d.restingLipCompression >= 0.0 && d.restingLipCompression <= 1.0 &&
+        d.restingVoicePitchHz is number && d.restingVoicePitchHz >= 50.0 && d.restingVoicePitchHz <= 450.0 &&
+        d.restingBreathRateBpm is number && d.restingBreathRateBpm >= 4.0 && d.restingBreathRateBpm <= 45.0 &&
+        isValidVoiceprintVector(d.voiceprintVector) &&
+        d.sampleSeconds is int && d.sampleSeconds >= 5 && d.sampleSeconds <= 30 &&
+        d.updatedAt is timestamp && d.updatedAt <= request.time;
+    }
+
+    function isValidSubjectBaselineCreate() {
+      let d = request.resource.data;
+      return d.keys().hasOnly([
+          'userId', 'subjectKey', 'subjectName',
+          'restingPupilRatio', 'restingBlinkRatePerMin',
+          'restingBrowTension', 'restingLipCompression',
+          'restingVoicePitchHz', 'restingBreathRateBpm',
+          'voiceprintVector', 'sampleSeconds',
+          'createdAt', 'updatedAt'
+        ]) &&
+        d.userId == request.auth.uid &&
+        d.subjectKey is string && d.subjectKey.size() >= 1 && d.subjectKey.size() <= 80 &&
+        d.createdAt is timestamp && d.createdAt <= request.time &&
+        isValidSubjectBaselineFields(d);
+    }
+
+    function isValidSubjectBaselineUpdate() {
+      let d = request.resource.data;
+      return resource != null &&
+        d.diff(resource.data).affectedKeys().hasOnly([
+          'subjectName',
+          'restingPupilRatio', 'restingBlinkRatePerMin',
+          'restingBrowTension', 'restingLipCompression',
+          'restingVoicePitchHz', 'restingBreathRateBpm',
+          'voiceprintVector', 'sampleSeconds', 'updatedAt'
+        ]) &&
+        isValidSubjectBaselineFields(d);
+    }
+
+    match /users/{userId}/subjectBaselines/{baselineId} {
+      allow get: if isSignedIn() && request.auth.uid == userId && isValidId(baselineId);
+      allow list: if isSignedIn() &&
+        request.auth.uid == userId &&
+        request.query.limit != null &&
+        request.query.limit <= 50;
+
+      allow create: if isSignedIn() &&
+        request.auth.uid == userId &&
+        isValidId(baselineId) &&
+        isValidSubjectBaselineCreate();
+
+      allow update: if isSignedIn() &&
+        request.auth.uid == userId &&
+        isValidId(baselineId) &&
+        isValidSubjectBaselineUpdate();
+
+      allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(baselineId);
     }
   }
 }

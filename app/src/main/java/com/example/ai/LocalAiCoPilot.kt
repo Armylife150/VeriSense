@@ -8,6 +8,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URI
 import java.net.URL
 import java.util.Locale
@@ -88,20 +89,34 @@ class LocalAiCoPilot {
 
         /**
          * Validates local AI endpoint URLs:
-         * - Allows https:// to any valid host
+         * - Rejects embedded credentials (user:pass@host), invalid ports, and cloud metadata/link-local hosts
+         * - Allows https:// to non-metadata hosts
          * - Allows http:// ONLY for loopback (127.0.0.1, localhost, 10.0.2.2) or RFC-1918 private LAN IPs
          * - Rejects file://, content://, javascript://, or cleartext public internet hosts
          */
         fun validateEndpointUrl(rawUrl: String): String? {
             val trimmed = rawUrl.trim()
             if (trimmed.isBlank() || trimmed.length > 300) return "Enter a valid local AI URL."
+            if (trimmed.any { it.isISOControl() }) return "Control characters are not allowed in endpoint URLs."
             val uri = try {
                 URI(trimmed)
             } catch (_: Exception) {
                 return "Malformed endpoint URL."
             }
+            if (uri.userInfo != null) {
+                return "Embedded credentials in endpoint URLs are not allowed."
+            }
+            if (uri.port != -1 && uri.port !in 1..65535) {
+                return "Invalid endpoint port."
+            }
             val scheme = uri.scheme?.lowercase(Locale.US) ?: return "URL must include http:// or https://."
-            val host = uri.host?.lowercase(Locale.US) ?: return "URL must include a valid host."
+            val host = uri.host?.lowercase(Locale.US)?.trimEnd('.') ?: return "URL must include a valid host."
+            if (isNonStandardNumericIpEncoding(host)) {
+                return "Non-standard numeric, octal, or hexadecimal IP encodings are blocked for security."
+            }
+            if (isBlockedMetadataOrLinkLocalHost(host)) {
+                return "Link-local, multicast, and cloud metadata hosts are blocked for security."
+            }
             if (scheme == "https") return null
             if (scheme == "http") {
                 val isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" || host == "10.0.2.2"
@@ -115,11 +130,73 @@ class LocalAiCoPilot {
             return "Unsupported URL scheme '$scheme'. Use http:// (local) or https://."
         }
 
+        private fun isNonStandardNumericIpEncoding(rawHost: String): Boolean {
+            val host = rawHost.removePrefix("[").removeSuffix("]").lowercase(Locale.US)
+            if (host.isEmpty()) return true
+            // Single decimal integer IP (e.g., 2852039166) or hex IP (e.g., 0xa9fea9fe)
+            if (host.all { it.isDigit() } || host.startsWith("0x")) return true
+            val parts = host.split('.')
+            if (parts.size in 2..4) {
+                val looksNumeric = parts.all { p ->
+                    p.isNotEmpty() && (p.all { it.isDigit() } || p.startsWith("0x"))
+                }
+                if (looksNumeric) {
+                    // Reject partial IPv4 (2-3 labels), hex octets, or leading-zero octal octets (e.g., 0251.0376...)
+                    if (parts.size != 4) return true
+                    if (parts.any { it.startsWith("0x") || (it.length > 1 && it.startsWith("0")) }) return true
+                }
+            }
+            return false
+        }
+
+        private fun isBlockedMetadataOrLinkLocalHost(rawHost: String): Boolean {
+            val host = rawHost.removePrefix("[").removeSuffix("]").lowercase(Locale.US)
+            if (host == "0.0.0.0" || host == "::" || host == "metadata" ||
+                host == "metadata.google.internal" || host.endsWith(".metadata.google.internal") ||
+                host == "100.100.100.200" || host == "fd00:ec2::254"
+            ) {
+                return true
+            }
+            // IPv4 link-local (169.254.0.0/16), CGNAT metadata range check, multicast (224.0.0.0/4)
+            if (host.startsWith("169.254.")) return true
+            val ipv4First = host.substringBefore('.').toIntOrNull()
+            if (ipv4First != null && host.count { it == '.' } == 3 && ipv4First in 224..255) {
+                return true
+            }
+            // IPv6 link-local (fe80::/10 => fe80..febf), IPv6 multicast (ff..), IPv6-mapped IPv4 (::ffff:...)
+            if (host.startsWith("fe8") || host.startsWith("fe9") || host.startsWith("fea") || host.startsWith("feb") ||
+                host.startsWith("ff") || host.startsWith("::ffff:") || host.startsWith("0:0:0:0:0:ffff:")
+            ) {
+                return true
+            }
+            return false
+        }
+
+        internal fun validateResolvedAddresses(scheme: String, addresses: Array<InetAddress>): String? {
+            if (addresses.isEmpty()) return "Unable to resolve endpoint host."
+            val lowerScheme = scheme.lowercase(Locale.US)
+            for (addr in addresses) {
+                val ip = addr.hostAddress?.lowercase(Locale.US).orEmpty()
+                if (addr.isLinkLocalAddress || addr.isAnyLocalAddress || addr.isMulticastAddress ||
+                    ip == "169.254.169.254" || ip.startsWith("169.254.") ||
+                    ip == "100.100.100.200" || ip == "fd00:ec2::254" ||
+                    isBlockedMetadataOrLinkLocalHost(ip)
+                ) {
+                    return "Resolved endpoint IP is blocked for security."
+                }
+                if (lowerScheme == "http" && !addr.isLoopbackAddress && !addr.isSiteLocalAddress) {
+                    return "Cleartext HTTP endpoint must resolve exclusively to loopback or private LAN."
+                }
+            }
+            return null
+        }
+
         private fun isStrictPrivateIpv4(host: String): Boolean {
             val parts = host.split('.')
             if (parts.size != 4) return false
             val octets = parts.map { part ->
                 if (part.isEmpty() || part.length > 3 || !part.all { it.isDigit() }) return false
+                if (part.length > 1 && part.startsWith("0")) return false
                 val v = part.toIntOrNull() ?: return false
                 if (v !in 0..255) return false
                 v
@@ -130,6 +207,10 @@ class LocalAiCoPilot {
                 octets[0] == 172 && octets[1] in 16..31 -> true
                 else -> false
             }
+        }
+
+        private fun stripPromptControlChars(raw: String): String {
+            return raw.replace(Regex("[\\p{Cntrl}<>]"), " ").replace(Regex("\\s+"), " ").trim()
         }
     }
 
@@ -384,10 +465,10 @@ class LocalAiCoPilot {
 
     internal fun formatForGeminiPrompt(opinion: LocalAiSecondOpinion?): String {
         if (opinion == null) return ""
-        val cleanSource = opinion.sourceLabel.replace("<", "").replace(">", "").take(80)
-        val cleanSummary = opinion.summary.replace("<", "").replace(">", "").take(320)
+        val cleanSource = stripPromptControlChars(opinion.sourceLabel).take(80)
+        val cleanSummary = stripPromptControlChars(opinion.summary).take(320)
         val cleanFindings = opinion.keyFindings.take(4)
-            .map { it.replace("<", "").replace(">", "").take(140) }
+            .map { stripPromptControlChars(it).take(140) }
         return buildString {
             appendLine()
             appendLine("[LOCAL AI CO-PILOT SECOND OPINION — DUAL-AI COLLABORATION]")
@@ -482,9 +563,22 @@ class LocalAiCoPilot {
         modelName: String,
         prompt: String
     ): String {
+        val urlErr = validateEndpointUrl(endpointUrl)
+        if (urlErr != null) {
+            throw IllegalArgumentException(urlErr)
+        }
+        val parsedUri = URI(endpointUrl)
+        val resolvedHost = parsedUri.host?.removePrefix("[")?.removeSuffix("]")
+            ?: throw IllegalArgumentException("Endpoint URL is missing a valid host.")
+        val resolved = InetAddress.getAllByName(resolvedHost)
+        val dnsErr = validateResolvedAddresses(parsedUri.scheme.orEmpty(), resolved)
+        if (dnsErr != null) {
+            throw IllegalArgumentException(dnsErr)
+        }
         val conn = (URL(endpointUrl).openConnection() as? HttpURLConnection
             ?: throw IllegalStateException("Local AI endpoint must be an HTTP or HTTPS URL.")).apply {
             requestMethod = "POST"
+            instanceFollowRedirects = false
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
             doOutput = true
